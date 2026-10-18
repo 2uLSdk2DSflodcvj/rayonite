@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Rayonite
+GenericName=File converter
+GenericName[fr]=Convertisseur de fichiers
+Comment=Convert and edit files by dragging them onto a wheel
+Comment[fr]=Convertissez et modifiez vos fichiers en les glissant sur une roue
+Exec=rayonite %F
+Icon=rayonite
+Terminal=false
+Categories=Utility;Graphics;AudioVideo;Office;
+Keywords=convert;converter;compress;crop;cut;trim;pdf;video;image;
+StartupWMClass=rayonite

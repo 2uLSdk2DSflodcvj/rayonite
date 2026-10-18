@@ -1,0 +1,155 @@
+name: Build
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  PYTHON_VERSION: "3.12"
+  QT_QPA_PLATFORM: offscreen
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libegl1 libgl1 libxkbcommon-x11-0 \
+            libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 libxcb-shape0 \
+            libxcb-xinerama0 libfontconfig1 libdbus-1-3 libpulse0
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest pyflakes
+      - name: Lint
+        run: python -m pyflakes rayonite tests scripts
+      - name: Tests
+        run: python -m pytest -q
+      - name: Tests without ffprobe (as in packaged builds)
+        run: RAYONITE_NO_FFPROBE=1 python -m pytest -q tests/test_engine.py -k "video or audio or cutter"
+
+  windows:
+    needs: test
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Bundle FFmpeg
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl.zip -OutFile ffmpeg.zip
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-dl
+          $src = (Get-ChildItem ffmpeg-dl -Directory | Select-Object -First 1).FullName
+          New-Item -ItemType Directory -Force -Path packaging/ffmpeg/bin | Out-Null
+          Copy-Item "$src/bin/ffmpeg.exe" packaging/ffmpeg/bin/
+          Copy-Item "$src/LICENSE.txt" packaging/ffmpeg/LICENSE.txt
+          & packaging/ffmpeg/bin/ffmpeg.exe -hide_banner -version | Select-Object -First 1
+      - name: Version
+        id: version
+        shell: bash
+        run: echo "version=$(python -c 'import rayonite; print(rayonite.__version__)')" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: pyinstaller packaging/rayonite.spec --noconfirm --clean
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          python -c "from PIL import Image; Image.new('RGB', (64, 64), 'orange').save('smoke.jpg')"
+          $p = Start-Process -FilePath dist/Rayonite/Rayonite.exe -ArgumentList '--convert', 'png', "$PWD\smoke.jpg" -Wait -PassThru
+          if (-not (Test-Path smoke.png)) { Get-Content "$env:APPDATA\Rayonite\rayonite.log" -ErrorAction SilentlyContinue; throw "conversion failed ($($p.ExitCode))" }
+      - name: Installer
+        shell: pwsh
+        run: |
+          $iscc = (Get-Command iscc -ErrorAction SilentlyContinue).Source
+          if (-not $iscc) { $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress; $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" }
+          & $iscc "/DAppVersion=${{ steps.version.outputs.version }}" packaging/windows/rayonite.iss
+      - name: Portable zip
+        shell: pwsh
+        run: Compress-Archive -Path dist/Rayonite -DestinationPath "dist/Rayonite-${{ steps.version.outputs.version }}-windows-portable.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rayonite-windows
+          path: |
+            dist/*.exe
+            dist/*.zip
+          if-no-files-found: error
+
+  linux:
+    needs: test
+    # Build on an older distribution so the binaries run on most Linux systems.
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - name: System packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 \
+            libxcb-icccm4 libxcb-keysyms1 libxcb-image0 libxcb-render-util0 libxcb-shape0 libxcb-xinerama0 \
+            libfontconfig1 libdbus-1-3 libpulse0
+      - name: Python packages
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+      - name: Bundle FFmpeg
+        run: |
+          curl -fsSL -o ffmpeg.tar.xz https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-linux64-gpl.tar.xz
+          mkdir ffmpeg-dl && tar -xf ffmpeg.tar.xz -C ffmpeg-dl --strip-components=1
+          mkdir -p packaging/ffmpeg/bin
+          cp ffmpeg-dl/bin/ffmpeg packaging/ffmpeg/bin/
+          cp ffmpeg-dl/LICENSE.txt packaging/ffmpeg/LICENSE.txt
+          packaging/ffmpeg/bin/ffmpeg -hide_banner -version | head -1
+      - name: Version
+        id: version
+        run: echo "version=$(python -c 'import rayonite; print(rayonite.__version__)')" >> "$GITHUB_OUTPUT"
+      - name: Build
+        run: pyinstaller packaging/rayonite.spec --noconfirm --clean
+      - name: Smoke test
+        run: |
+          python -c "from PIL import Image; Image.new('RGB', (64, 64), 'orange').save('smoke.jpg')"
+          dist/Rayonite/rayonite --convert png smoke.jpg
+          test -f smoke.png
+      - name: AppImage
+        run: packaging/linux/build_appimage.sh "${{ steps.version.outputs.version }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rayonite-linux
+          path: |
+            dist/*.AppImage
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
