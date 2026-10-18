@@ -93,9 +93,12 @@ def _win_install_menu() -> None:
             winreg.SetValueEx(key, "", 0, winreg.REG_SZ, _quoted(cmd) + ' "%1"')
     # "Send to" passes every selected file in one go.
     sendto = Path(os.environ.get("APPDATA", "")) / "Microsoft" / "Windows" / "SendTo" / "Rayonite.lnk"
+    def ps(value) -> str:  # PowerShell single-quoted literal
+        return "'" + str(value).replace("'", "''") + "'"
+
     target, args = cmd[0], subprocess.list2cmdline(cmd[1:])
-    script = (f"$s=(New-Object -COM WScript.Shell).CreateShortcut('{sendto}');$s.TargetPath='{target}';"
-              f"$s.Arguments='{args}';$s.IconLocation='{_icon_path() or target}';$s.Save()")
+    script = (f"$s=(New-Object -COM WScript.Shell).CreateShortcut({ps(sendto)});$s.TargetPath={ps(target)};"
+              f"$s.Arguments={ps(args)};$s.IconLocation={ps(_icon_path() or target)};$s.Save()")
     subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
                    creationflags=subprocess.CREATE_NO_WINDOW, capture_output=True, timeout=30)
 

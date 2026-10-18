@@ -102,6 +102,8 @@ versions étiquetées `v*`). FFmpeg est inclus.
   Sous Windows 11, l'entrée du clic droit se trouve dans « Afficher plus d'options » ; « Envoyer vers » gère la
   sélection multiple en une fois.
 - `Rayonite-x.y.z-windows-portable.zip` : version portable.
+- Le programme n'est pas signé : au premier lancement, SmartScreen peut afficher « Windows a protégé votre
+  ordinateur » → **Informations complémentaires** → **Exécuter quand même**.
 
 **Linux (x86-64)**
 
