@@ -30,7 +30,8 @@ def _secret_pdf(path):
     page.add_text_annot((500, 500), "Call Agent Smith tomorrow")
     page.insert_link({"kind": pymupdf.LINK_URI, "from": pymupdf.Rect(72, 600, 200, 620),
                       "uri": "mailto:smith@example.com"})
-    doc.set_toc([[1, "About Agent Smith", 1]])
+    doc.set_toc([[1, "About Agent Smith", 1, {"kind": pymupdf.LINK_GOTO, "page": 0, "to": pymupdf.Point(72, 300),
+                                              "zoom": 2}]])
     doc.save(str(path))
     doc.close()
     return path
@@ -48,10 +49,33 @@ def test_redaction_removes_hidden_copies(tmp_path):
     assert not list(page.widgets())
     assert not [a for a in page.annots() if "smith" in (a.info.get("content") or "").lower()]
     assert not [link for link in page.get_links() if "smith" in link.get("uri", "")]
-    assert all("smith" not in title.lower() for _lvl, title, _page in doc.get_toc())
-    raw = b"".join(doc.xref_object(x).encode() for x in range(1, doc.xref_length()))
-    assert b"Smith" not in raw
+    toc = doc.get_toc(simple=False)
+    assert toc[0][1] == "About Agent █████"
+    assert toc[0][3]["to"] == pymupdf.Point(72, 300) and toc[0][3]["zoom"] == 2  # destination kept
+    raw = doc.tobytes(garbage=0, expand=255)  # every object, streams decompressed
+    assert b"smith" not in raw.lower() and "Smith".encode("utf-16-be") not in raw
     doc.close()
+
+
+def test_redaction_keeps_backgrounds_and_rules(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=400)
+    page.draw_rect(page.rect, color=None, fill=(0.1, 0.1, 0.3))  # slide background
+    page.insert_text((50, 100), "Salary of Agent Smith: 98,000", fontsize=14, color=(1, 1, 1))
+    page.draw_line((40, 120), (560, 120), color=(1, 1, 1), width=1)  # table rule crossing the box
+    page.draw_rect((200, 150, 260, 170), color=None, fill=(1, 0, 0))  # chart bar
+    src = tmp_path / "slide.pdf"
+    doc.save(str(src))
+    doc.close()
+    # Box over the amount and the end of the bar.
+    box = {"0": [[230 / 600, 80 / 400, 140 / 600, 100 / 400]]}
+    res = _run(pdf.redact, src, {"boxes": box})
+    page = pymupdf.open(str(res.outputs[0]))[0]
+    rects = [(d["type"], tuple(round(v) for v in d["rect"])) for d in page.get_drawings()]
+    assert ("f", (0, 0, 600, 400)) in rects  # the background is back, underneath the text
+    assert "Salary of" in page.get_text()
+    assert ("s", (40, 120, 560, 120)) in rects
+    assert ("f", (200, 150, 260, 170)) not in rects  # its end was hidden: the bar's length is secret
 
 
 def test_pdf_text_is_not_markup():
@@ -64,6 +88,9 @@ def test_pdf_text_is_not_markup():
     rendered = documents.markdown_to_html(md)
     assert "<div>" not in rendered and "<y" not in rendered
     assert "x&lt;y" in rendered and "&amp;lt;" in rendered
+    attrs = pymupdf.open()
+    attrs.new_page().insert_text((72, 72), "Report {: onclick=alert(1) }", fontsize=11)
+    assert 'onclick="' not in documents.markdown_to_html(pdf.to_markdown(attrs))  # no attribute list
 
 
 def test_pdf_to_tiff_and_pptx_pages(tmp_path):

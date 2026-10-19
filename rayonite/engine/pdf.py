@@ -136,7 +136,7 @@ _NUMBERED = re.compile(r"^\s*(\d{1,3}[.)])\s+")
 def _md_escape(text: str) -> str:
     # A raw "<" would turn PDF text into HTML tags in the HTML/EPUB/DOCX exports, and "&lt;" into "<".
     text = re.sub(r"&(?=#?\w+;)", "&amp;", text).replace("<", "&lt;")
-    return re.sub(r"([\\`*_\[\]#])", r"\\\1", text)
+    return re.sub(r"([\\`*_\[\]#{}])", r"\\\1", text)  # braces: Markdown attribute lists
 
 
 def to_markdown(doc, ctx: Context | None = None) -> str:
@@ -521,23 +521,26 @@ def redact(ctx: Context, src: Path, params: dict) -> Result:
             r = pymupdf.Rect(rect[0] * page.rect.width, rect[1] * page.rect.height,
                              (rect[0] + rect[2]) * page.rect.width, (rect[1] + rect[3]) * page.rect.height)
             areas.append(r * page.derotation_matrix)
-        for term in terms:
-            areas += page.search_for(term)
+        areas += _search(page, terms)
         for r in areas:
             page.add_redact_annot(r, fill=(0, 0, 0))
         count += len(areas)
         count += _redact_extras(page, areas, terms)
+        before = (page.get_drawings(), page.get_bboxlog()) if areas else None
+        # Remove every path a box touches (signatures, outlined text, chart bars), then put back the
+        # backgrounds and table rules whose hidden part can be inferred from what stays visible.
         page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
                               graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED)
+        if before:
+            _restore_line_art(page, areas, *before)
     if terms:
-        toc = doc.get_toc(simple=True)
-        cleaned = [[level, _scrub(title, terms), page] for level, title, page in toc]
-        if cleaned != toc:
-            doc.set_toc(cleaned)
-            count += 1
+        count += _scrub_document(doc, terms)
     if count == 0:
         doc.close()
         return Result(message=_("Nothing to redact."))
+    catalog = doc.pdf_catalog()
+    if doc.xref_get_key(catalog, "AcroForm/XFA")[0] != "null":
+        doc.xref_set_key(catalog, "AcroForm/XFA", "null")  # XFA keeps its own copy of every form value
     doc.set_metadata({})
     try:
         doc.del_xml_metadata()
@@ -556,14 +559,121 @@ def _scrub(text: str, terms: list[str]) -> str:
 
 
 def _mentions(text, terms: list[str]) -> bool:
-    text = str(text or "").lower()
-    return any(term.strip().lower() in text for term in terms)
+    text = str(text or "").casefold()
+    return any(term.strip().casefold() in text for term in terms)
+
+
+def _search(page, terms: list[str]) -> list:
+    """search_for() ignores case for ASCII only: also look for the usual case variants (Öztürk, ÖZTÜRK)."""
+    hits, seen = [], set()
+    for term in terms:
+        term = term.strip()
+        for variant in dict.fromkeys([term, term.lower(), term.upper(), term.title(), term.capitalize()]):
+            for r in page.search_for(variant):
+                key = tuple(round(v, 1) for v in r)
+                if key not in seen:
+                    seen.add(key)
+                    hits.append(r)
+    return hits
+
+
+def _restore_line_art(page, areas: list, drawings: list[dict], log: list) -> None:
+    """Redraw straight lines and plain rectangles that apply_redactions() removed because a box touched
+    them, when no edge or line end lies inside a box: what the box hides is then given by what is visible.
+    Shapes nothing painted earlier overlaps (page, slide, cell backgrounds) go back underneath everything;
+    the others (table rules) go on top, and the boxes are painted again over them."""
+    pymupdf = _pymupdf()
+
+    def sig(d: dict) -> tuple:
+        return d["type"], tuple(round(v, 1) for v in d["rect"]), str(d.get("fill")), str(d.get("color"))
+
+    remaining = Counter(sig(d) for d in page.get_drawings())
+    removed = []
+    for d in drawings:
+        if remaining[sig(d)]:
+            remaining[sig(d)] -= 1
+        else:
+            removed.append(d)
+    under, over, moved = [], [], set()
+    for d in removed:
+        bounds = _bounds(d)
+        hit = [a for a in areas if _overlap(bounds, a)]
+        if not hit or not _inferable(d, hit):
+            continue
+        earlier = [j for j in range(min(d["seqno"], len(log))) if log[j][0].startswith(("fill-", "stroke-"))
+                   and _overlap(pymupdf.Rect(log[j][1]), bounds)]
+        if all(j in moved for j in earlier):
+            under.append(d)
+            moved.add(d["seqno"])
+        elif d["type"] == "s" or min(d["rect"].width, d["rect"].height) <= 3:
+            over.append(d)
+    for d in reversed(under):
+        _redraw(page, d, overlay=False)
+    for d in over:
+        _redraw(page, d, overlay=True)
+    if over:
+        for a in areas:
+            page.draw_rect(a, color=None, fill=(0, 0, 0), width=0)
+
+
+def _bounds(d: dict):
+    r = _pymupdf().Rect(d["rect"])
+    if "s" in d["type"]:
+        w = (d.get("width") or 1) / 2
+        r = r + (-w, -w, w, w)
+    return r
+
+
+def _overlap(a, b) -> bool:
+    # Rect.intersects() is False for the empty rect of a horizontal or vertical line.
+    return a.x0 <= b.x1 and b.x0 <= a.x1 and a.y0 <= b.y1 and b.y0 <= a.y1
+
+
+def _inferable(d: dict, areas: list) -> bool:
+    """A single straight line with both ends outside every box, or a plain rectangle with no whole edge
+    inside a box (a corner alone is still given by its two visible edges)."""
+    items = d["items"]
+    if len(items) == 1 and items[0][0] == "l" and d["type"] == "s":
+        return not any(a.contains(pt) for a in areas for pt in items[0][1:])
+    if not _plain_rect(d):
+        return False
+    r = d["rect"]
+    corners = [r.tl, r.tr, r.br, r.bl]
+    for a in areas:
+        inside = [a.contains(pt) for pt in corners]
+        if any(inside[i] and inside[(i + 1) % 4] for i in range(4)):
+            return False
+    return True
+
+
+def _plain_rect(d: dict) -> bool:
+    items = d["items"]
+    if len(items) == 1:
+        return items[0][0] == "re" or (items[0][0] == "qu" and items[0][1].is_rectangular)
+    r = d["rect"]
+    corners = {(round(x, 2), round(y, 2)) for x in (r.x0, r.x1) for y in (r.y0, r.y1)}
+    points = {(round(pt.x, 2), round(pt.y, 2)) for item in items for pt in item[1:]}
+    return len(items) == 4 and all(item[0] == "l" for item in items) and points <= corners
+
+
+def _redraw(page, d: dict, overlay: bool) -> None:
+    stroke = "s" in d["type"]
+    common = {"color": d.get("color") if stroke else None, "width": (d.get("width") or 0) if stroke else 0,
+              "dashes": d.get("dashes") if stroke else None, "stroke_opacity": d.get("stroke_opacity") or 1,
+              "overlay": overlay}
+    item = d["items"][0]
+    if item[0] == "l" and len(d["items"]) == 1:
+        page.draw_line(item[1], item[2], **common)
+    else:
+        page.draw_rect(d["rect"], fill=d.get("fill") if "f" in d["type"] else None,
+                       fill_opacity=d.get("fill_opacity") or 1, **common)
 
 
 def _redact_extras(page, areas: list, terms: list[str]) -> int:
     """Delete the form fields, annotations and links that overlap a redacted area or contain a term:
     their values, note texts and URLs are not part of the page content that apply_redactions() cleans."""
     pymupdf = _pymupdf()
+    doc = page.parent
 
     def touched(rect) -> bool:
         return any(rect.intersects(a) for a in areas)
@@ -577,15 +687,49 @@ def _redact_extras(page, areas: list, terms: list[str]) -> int:
         info = annot.info
         if touched(annot.rect) or any(_mentions(info.get(k), terms) for k in ("content", "title", "subject")):
             annots.append(annot.xref)
-    links = [link for link in page.get_links()
-             if touched(link["from"]) or _mentions(link.get("uri"), terms)]
+    # Links under a box go with apply_redactions(); get_links() rects are not in the same (unrotated) space.
+    links = [link for link in page.get_links() if _mentions(link.get("uri"), terms)]
     for xref in widgets:
+        # The field object can outlive its widget (parent of several widgets, calculation order list).
+        seen, x = set(), xref
+        while x and x not in seen:
+            seen.add(x)
+            for key in ("V", "DV") if x != xref else ("V", "DV", "AP"):
+                doc.xref_set_key(x, key, "null")
+            kind, value = doc.xref_get_key(x, "Parent")
+            x = int(value.split()[0]) if kind == "xref" else 0
         page.delete_widget(page.load_widget(xref))
     for xref in annots:
         page.delete_annot(page.load_annot(xref))
     for link in links:
         page.delete_link(link)
     return len(widgets) + len(annots) + len(links)
+
+
+def _scrub_document(doc, terms: list[str]) -> int:
+    """Remove the terms from bookmark titles and links and from alternate texts (tagged PDFs)."""
+    pymupdf = _pymupdf()
+    changed = 0
+    for _level, title, _page, dest in doc.get_toc(simple=False):
+        xref = dest.get("xref", 0)
+        if not xref:
+            continue
+        if _mentions(title, terms):
+            doc.xref_set_key(xref, "Title", pymupdf.get_pdf_str(_scrub(title, terms)))
+            changed += 1
+        if _mentions(dest.get("uri"), terms):
+            doc.xref_set_key(xref, "A", "null")
+            changed += 1
+    for xref in range(1, doc.xref_length()):
+        for key in ("Alt", "ActualText", "E"):
+            try:
+                kind, value = doc.xref_get_key(xref, key)
+            except Exception:
+                break
+            if kind == "string" and _mentions(value, terms):
+                doc.xref_set_key(xref, key, pymupdf.get_pdf_str(_scrub(value, terms)))
+                changed += 1
+    return changed
 
 
 def read_metadata(src: Path) -> list[tuple[str, str, str]]:
