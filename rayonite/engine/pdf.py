@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import re
 from collections import Counter
 from pathlib import Path
@@ -71,17 +72,26 @@ def to_images(ctx: Context, src: Path, fmt: str, dpi: int | None = None) -> Resu
         raise EngineError(_("This PDF has no pages."))
     quality = int(settings().get("jpg_quality") or 90)
     if fmt == "tiff":
-        from PIL import Image
+        from PIL import Image, TiffImagePlugin
 
-        frames = []
-        for i, page in enumerate(doc):
-            ctx.check()
-            ctx.progress(i / n * 0.9)
-            pix = page.get_pixmap(dpi=dpi, alpha=False)
-            frames.append(Image.frombytes("RGB", (pix.width, pix.height), pix.samples))
         out = ctx.out(src, "tiff")
-        frames[0].save(out, "TIFF", compression="tiff_lzw", save_all=True, append_images=frames[1:],
-                       dpi=(dpi, dpi))
+        try:
+            # One page in memory at a time: a 300 DPI page is about 25 MB.
+            with open(out, "w+b") as fp:
+                tiff = TiffImagePlugin.AppendingTiffWriter(fp)
+                try:
+                    for i, page in enumerate(doc):
+                        ctx.check()
+                        ctx.progress(i / n * 0.95)
+                        pix = page.get_pixmap(dpi=dpi, alpha=False)
+                        im = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+                        im.save(tiff, "TIFF", compression="tiff_lzw", dpi=(dpi, dpi))
+                        tiff.newFrame()  # completes the page
+                finally:
+                    # The writer is a BytesIO whose destructor would finalise again once fp is closed.
+                    io.BytesIO.close(tiff)
+        finally:
+            doc.close()
         return Result([out])
     folder = None if n == 1 else ctx.out_dir(src, fmt.upper())
     outputs = []
@@ -124,6 +134,8 @@ _NUMBERED = re.compile(r"^\s*(\d{1,3}[.)])\s+")
 
 
 def _md_escape(text: str) -> str:
+    # A raw "<" would turn PDF text into HTML tags in the HTML/EPUB/DOCX exports, and "&lt;" into "<".
+    text = re.sub(r"&(?=#?\w+;)", "&amp;", text).replace("<", "&lt;")
     return re.sub(r"([\\`*_\[\]#])", r"\\\1", text)
 
 
@@ -290,7 +302,10 @@ def to_pptx(ctx: Context, src: Path) -> Path:
         img = tmp / f"slide{i}.png"
         pix.save(str(img))
         slide = prs.slides.add_slide(blank)
-        slide.shapes.add_picture(str(img), 0, 0, prs.slide_width, prs.slide_height)
+        # Slides share page 1's size: fit other sizes and orientations without stretching them.
+        scale = min(prs.slide_width / (page.rect.width * 12700), prs.slide_height / (page.rect.height * 12700))
+        w, h = int(page.rect.width * 12700 * scale), int(page.rect.height * 12700 * scale)
+        slide.shapes.add_picture(str(img), (prs.slide_width - w) // 2, (prs.slide_height - h) // 2, w, h)
         notes = page.get_text("text").strip()
         if notes:
             slide.notes_slide.notes_text_frame.text = notes[:5000]
@@ -321,6 +336,10 @@ def to_xlsx(ctx: Context, src: Path) -> Path:
         rows = [[line] for line in extract_text(doc).splitlines() if line.strip()]
         tables = [(_("Text"), rows)]
     doc.close()
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
+
+    tables = [(name, [[ILLEGAL_CHARACTERS_RE.sub("", v) if isinstance(v, str) else v for v in row] for row in rows])
+              for name, rows in tables]
     out = ctx.out(src, "xlsx")
     sheets.write_xlsx(tables, out)
     return out
@@ -496,18 +515,26 @@ def redact(ctx: Context, src: Path, params: dict) -> Result:
     for i, page in enumerate(doc):
         ctx.check()
         ctx.progress(i / doc.page_count * 0.8)
+        areas = []
         for rect in boxes.get(str(i), []) + boxes.get(i, []):
             # Rects arrive normalised to the visible (rotated) page.
             r = pymupdf.Rect(rect[0] * page.rect.width, rect[1] * page.rect.height,
                              (rect[0] + rect[2]) * page.rect.width, (rect[1] + rect[3]) * page.rect.height)
-            r = r * page.derotation_matrix
-            page.add_redact_annot(r, fill=(0, 0, 0))
-            count += 1
+            areas.append(r * page.derotation_matrix)
         for term in terms:
-            for hit in page.search_for(term):
-                page.add_redact_annot(hit, fill=(0, 0, 0))
-                count += 1
-        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS)
+            areas += page.search_for(term)
+        for r in areas:
+            page.add_redact_annot(r, fill=(0, 0, 0))
+        count += len(areas)
+        count += _redact_extras(page, areas, terms)
+        page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
+                              graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED)
+    if terms:
+        toc = doc.get_toc(simple=True)
+        cleaned = [[level, _scrub(title, terms), page] for level, title, page in toc]
+        if cleaned != toc:
+            doc.set_toc(cleaned)
+            count += 1
     if count == 0:
         doc.close()
         return Result(message=_("Nothing to redact."))
@@ -520,6 +547,45 @@ def redact(ctx: Context, src: Path, params: dict) -> Result:
     _save(doc, out)
     doc.close()
     return Result([out], message=_("{n} areas redacted.").format(n=count))
+
+
+def _scrub(text: str, terms: list[str]) -> str:
+    for term in terms:
+        text = re.sub(re.escape(term.strip()), "█████", text, flags=re.IGNORECASE)
+    return text
+
+
+def _mentions(text, terms: list[str]) -> bool:
+    text = str(text or "").lower()
+    return any(term.strip().lower() in text for term in terms)
+
+
+def _redact_extras(page, areas: list, terms: list[str]) -> int:
+    """Delete the form fields, annotations and links that overlap a redacted area or contain a term:
+    their values, note texts and URLs are not part of the page content that apply_redactions() cleans."""
+    pymupdf = _pymupdf()
+
+    def touched(rect) -> bool:
+        return any(rect.intersects(a) for a in areas)
+
+    widgets = [w.xref for w in page.widgets()
+               if touched(w.rect) or _mentions(w.field_value, terms) or _mentions(w.field_label, terms)]
+    annots = []
+    for annot in page.annots():
+        if annot.type[0] in (pymupdf.PDF_ANNOT_REDACT, pymupdf.PDF_ANNOT_POPUP, pymupdf.PDF_ANNOT_WIDGET):
+            continue
+        info = annot.info
+        if touched(annot.rect) or any(_mentions(info.get(k), terms) for k in ("content", "title", "subject")):
+            annots.append(annot.xref)
+    links = [link for link in page.get_links()
+             if touched(link["from"]) or _mentions(link.get("uri"), terms)]
+    for xref in widgets:
+        page.delete_widget(page.load_widget(xref))
+    for xref in annots:
+        page.delete_annot(page.load_annot(xref))
+    for link in links:
+        page.delete_link(link)
+    return len(widgets) + len(annots) + len(links)
 
 
 def read_metadata(src: Path) -> list[tuple[str, str, str]]:
