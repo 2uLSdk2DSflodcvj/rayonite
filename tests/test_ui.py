@@ -126,6 +126,28 @@ def test_cut_model():
     assert m.split(0.02) is None  # too close to an edge
 
 
+def test_cut_trim_handles(qapp):
+    from rayonite.ui.dialogs.cutter import CutModel, Timeline
+
+    m = CutModel(10.0)
+    tl = Timeline(m, True, True)
+    tl.drag = ("edge", "in")
+    tl._drag_edge("in", 3.0)
+    assert tl.drag == ("trim", "in") and m.kept() == [(3.0, 10.0)]
+    tl._drag_trim("in", 0.0)  # back to the start: nothing trimmed, no sliver left
+    assert tl.drag == ("edge", "in") and m.pieces == [[0.0, 10.0, True]]
+    tl._drag_edge("out", 8.0)
+    tl._drag_trim("out", 10.0)
+    assert m.pieces == [[0.0, 10.0, True]]
+
+    m = CutModel(10.0)
+    m.split(2.0)
+    tl = Timeline(m, True, True)
+    tl._drag_edge("in", 3.0)  # the mouse jumped past the split: only the first piece is trimmed
+    assert len(m.pieces) == 3 and not m.pieces[0][2]
+    assert m.pieces[1][0] == pytest.approx(1.9, abs=1e-3)
+
+
 def test_dialog_params(qapp, workdir):
     from rayonite.ui import theme, workers
     from rayonite.ui.dialogs import create

@@ -53,6 +53,16 @@ def targets_for(path: Path) -> list[str]:
 # Encoder argument builders
 # ---------------------------------------------------------------------------
 
+def _high_resolution(info: ffmpeg.MediaInfo | None) -> bool:
+    """Does the source carry more than 16 bits per sample (worth keeping in WAV/AIFF)?"""
+    if info is None:
+        return False
+    if info.acodec.startswith(("pcm_s24", "pcm_s32", "pcm_f32", "pcm_f64")):
+        return True
+    return info.sample_fmt in ("s32", "s32p", "flt", "fltp", "dbl", "dblp") and info.acodec in (
+        "flac", "alac", "wavpack")
+
+
 def audio_args(target: str, bitrate: int | None = None, info: ffmpeg.MediaInfo | None = None) -> list[str]:
     br = int(bitrate or settings().get("audio_bitrate") or 256)
     if target == "mp3":
@@ -60,19 +70,22 @@ def audio_args(target: str, bitrate: int | None = None, info: ffmpeg.MediaInfo |
     if target in ("m4a", "aac", "mp4", "mov", "mkv"):
         return ["-c:a", "aac", "-b:a", f"{br}k"]
     if target == "wav":
-        codec = "pcm_s24le" if info and info.sample_fmt in ("s32", "s32p", "flt", "fltp", "dbl") and info.acodec in (
-            "flac", "pcm_s24le", "pcm_s32le", "alac") else "pcm_s16le"
-        return ["-c:a", codec]
+        return ["-c:a", "pcm_s24le" if _high_resolution(info) else "pcm_s16le"]
     if target == "flac":
         return ["-c:a", "flac", "-compression_level", "8"]
     if target == "ogg":
-        return ["-c:a", "libvorbis", "-q:a", "6"]
+        return ["-c:a", "libvorbis", "-b:a", f"{bitrate}k"] if bitrate else ["-c:a", "libvorbis", "-q:a", "6"]
     if target in ("opus", "webm"):
-        return ["-c:a", "libopus", "-b:a", f"{min(br, 192) if target == 'opus' else 128}k", "-vbr", "on"]
+        args = ["-c:a", "libopus", "-b:a", f"{min(br, 192) if target == 'opus' else 128}k", "-vbr", "on"]
+        # libopus rejects surround layouts such as 5.1(side) from AC-3/DTS: downmix to stereo.
+        if info is None or not 0 < info.channels <= 2:
+            args += ["-ac", "2"]
+        return args
     if target == "aiff":
-        return ["-c:a", "pcm_s16be"]
+        return ["-c:a", "pcm_s24be" if _high_resolution(info) else "pcm_s16be"]
     if target in ("wma", "wmv"):
-        return ["-c:a", "wmav2", "-b:a", f"{min(br, 192)}k"]
+        # WMA v2 holds at most two channels.
+        return ["-c:a", "wmav2", "-b:a", f"{min(br, 192)}k", "-ac", "2"]
     if target == "avi":
         return ["-c:a", "libmp3lame", "-b:a", "192k"]
     raise EngineError(_("Unsupported audio format: {fmt}").format(fmt=target.upper()))
@@ -163,7 +176,7 @@ def to_video(ctx: Context, src: Path, target: str, info: ffmpeg.MediaInfo, out: 
     elif copy_a:
         aargs = ["-c:a", "copy"]
     else:
-        aargs = audio_args(container)
+        aargs = audio_args(container, info=info)
     try:
         ffmpeg.run(ctx, [*base, *vargs, *aargs, *_container_flags(container), str(out)], info.duration)
     except EngineError:
@@ -171,7 +184,7 @@ def to_video(ctx: Context, src: Path, target: str, info: ffmpeg.MediaInfo, out: 
             raise
         ctx.check()
         # Stream copy failed (odd codec/container combination): re-encode everything.
-        aargs = audio_args(container) if info.has_audio else []
+        aargs = audio_args(container, info=info) if info.has_audio else []
         ffmpeg.run(ctx, [*base, *video_args(container), *aargs, *_container_flags(container), str(out)],
                    info.duration)
     return out
@@ -249,6 +262,9 @@ def cut(ctx: Context, src: Path, params: dict) -> Result:
     is_audio = not info.has_video
     if ext in ("ts", "mts", "m2ts", "vob", "flv", "mpg", "mpeg", "3gp", "asf", "f4v", "ogv") and precise:
         ext = "mp4"
+    if is_audio and precise and ext not in AUDIO_FORMATS | {"mka", "m4b"}:
+        # Re-encoding needs a container whose encoder we know (aif -> aiff, oga -> ogg, others -> m4a).
+        ext = {"aif": "aiff", "oga": "ogg"}.get(ext, "m4a")
     total = sum(e - s for s, e in segments)
     if merge and len(segments) > 1:
         out = ctx.out(src, ext, suffix("Cut"))
@@ -275,15 +291,18 @@ def _codec_args_for(ext: str, info: ffmpeg.MediaInfo, is_audio: bool) -> list[st
     container = _container(ext) if ext in VIDEO_COPY else "mp4"
     args = _encoder_for_codecs(container)
     if info.has_audio:
-        args += audio_args(container)
+        args += audio_args(container, info=info)
     return args
 
 
-def _cut_one(ctx, src, info, start, end, out, ext, precise, is_audio, lo, hi) -> None:
+def _cut_one(ctx, src, info, start, end, out, ext, precise, is_audio, lo, hi, for_concat: bool = False) -> None:
     duration = end - start
     seek = ["-ss", f"{start:.3f}", "-i", str(src), "-t", f"{duration:.3f}"]
     if not precise:
-        args = [*seek, "-map", "0", "-c", "copy", "-avoid_negative_ts", "make_zero", "-map_metadata", "0"]
+        # Pieces that will be concatenated drop cover art and data/timecode tracks, which the concat
+        # demuxer cannot carry over.
+        maps = ["-map", "0:V?", "-map", "0:a?", "-map", "0:s?"] if for_concat else ["-map", "0"]
+        args = [*seek, *maps, "-c", "copy", "-avoid_negative_ts", "make_zero", "-map_metadata", "0"]
     elif is_audio:
         args = [*seek, "-map", "0:a:0", "-vn", "-map_metadata", "0", *_codec_args_for(ext, info, True)]
     else:
@@ -327,19 +346,21 @@ def _cut_fast_merged(ctx, src, info, segments, out, ext) -> None:
         ctx.check()
         piece = tmp / f"part{i:03d}.{ext}"
         lo, hi = i / (len(segments) + 1), (i + 1) / (len(segments) + 1)
-        _cut_one(ctx, src, info, start, end, piece, ext, False, not info.has_video, lo, hi)
+        _cut_one(ctx, src, info, start, end, piece, ext, False, not info.has_video, lo, hi, for_concat=True)
         pieces.append(piece)
     concat_copy(ctx, pieces, out, progress_from=len(segments) / (len(segments) + 1))
 
 
 def concat_copy(ctx: Context, pieces: list[Path], out: Path, progress_from: float = 0.0) -> None:
-    listing = pieces[0].parent / "concat.txt"
+    # The list goes in our own temp folder: never next to the user's files.
+    listing = ctx.temp_dir() / "concat.txt"
     lines = []
     for piece in pieces:
-        escaped = str(piece).replace("'", "'\\''")
+        escaped = str(piece.resolve()).replace("'", "'\\''")
         lines.append(f"file '{escaped}'")
     listing.write_text("\n".join(lines), encoding="utf-8")
-    ffmpeg.run(ctx, ["-f", "concat", "-safe", "0", "-i", str(listing), "-map", "0", "-c", "copy",
+    ffmpeg.run(ctx, ["-f", "concat", "-safe", "0", "-i", str(listing),
+                     "-map", "0:v?", "-map", "0:a?", "-map", "0:s?", "-c", "copy",
                      *_container_flags(filetypes.extension(out)), str(out)], 0, progress_from=progress_from)
 
 
@@ -383,7 +404,7 @@ def _compress_audio(ctx, src, info, params, before) -> Result:
     if fmt not in ("mp3", "m4a", "ogg", "opus", "aac"):
         fmt = "m4a"
     out = ctx.out(src, fmt, _("Compressed"))
-    args = ["-i", str(src), "-map", "0:a:0", "-vn", "-map_metadata", "0", *audio_args(fmt, bitrate)]
+    args = ["-i", str(src), "-map", "0:a:0", "-vn", "-map_metadata", "0", *audio_args(fmt, bitrate, info)]
     if fmt == "m4a":
         args += ["-f", "ipod"]
     ffmpeg.run(ctx, [*args, str(out)], info.duration)
@@ -415,10 +436,11 @@ def _reencode_same(ctx, src, info, out, vf: list[str] | None = None, af: list[st
         args += ["-vf", ",".join(chain)]
         if info.has_audio:
             if af:
-                args += ["-af", ",".join(af), *audio_args(container)]
+                args += ["-af", ",".join(af), *audio_args(container, info=info)]
             else:
                 acopy = AUDIO_COPY.get(container)
-                args += ["-c:a", "copy"] if acopy is None or info.acodec in acopy else audio_args(container)
+                args += (["-c:a", "copy"] if acopy is None or info.acodec in acopy
+                         else audio_args(container, info=info))
     else:
         target = ext if ext in AUDIO_FORMATS else "m4a"
         if af:
@@ -433,6 +455,15 @@ def _out_ext(src: Path, info: ffmpeg.MediaInfo) -> str:
         return "mp4"
     if not info.has_video and ext not in AUDIO_FORMATS:
         return "m4a"
+    return ext
+
+
+def _copy_ext(src: Path, info: ffmpeg.MediaInfo) -> str:
+    """Output extension when the video stream is copied as is (Theora, FLV1, WMV… do not fit in MP4)."""
+    ext = _out_ext(src, info)
+    if ext == "mp4" and info.has_video and filetypes.extension(src) not in VIDEO_COPY \
+            and info.vcodec not in VIDEO_COPY["mp4"]:
+        return "mkv"
     return ext
 
 
@@ -466,7 +497,7 @@ def speed(ctx: Context, src: Path, params: dict) -> Result:
 
 def mute(ctx: Context, src: Path, params: dict | None = None) -> Result:
     info = ffmpeg.probe(src)
-    out = ctx.out(src, _out_ext(src, info), _("Muted"))
+    out = ctx.out(src, _copy_ext(src, info), _("Muted"))
     ffmpeg.run(ctx, ["-i", str(src), "-map", "0:v", "-c", "copy", "-an", "-map_metadata", "0",
                      *_container_flags(filetypes.extension(out)), str(out)], info.duration)
     return Result([out])
@@ -512,12 +543,19 @@ def normalize(ctx: Context, src: Path, params: dict | None = None) -> Result:
     info = ffmpeg.probe(src)
     if not info.has_audio:
         raise EngineError(_("This file has no audio track."))
-    out = ctx.out(src, _out_ext(src, info), _("Normalized"))
+    out = ctx.out(src, _copy_ext(src, info), _("Normalized"))
     ext = filetypes.extension(out)
     args = ["-i", str(src), "-map_metadata", "0"]
     if info.has_video:
+        container = _container(ext) if ext in VIDEO_COPY else "mp4"
+        # loudnorm resamples to 192 kHz: go back to the source rate (WMA stops at 48 kHz).
+        rate = info.sample_rate or 48000
+        if container == "wmv":
+            rate = min(rate, 48000)
+        elif container == "webm":
+            rate = 48000  # Opus
         args += ["-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy"]
-        args += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", *audio_args(_container(ext) if ext in VIDEO_COPY else "mp4")]
+        args += ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11", "-ar", str(rate), *audio_args(container, info=info)]
     else:
         args += ["-map", "0:a:0", "-af", "loudnorm=I=-16:TP=-1.5:LRA=11",
                  "-ar", str(info.sample_rate or 48000), *audio_args(ext if ext in AUDIO_FORMATS else "m4a", info=info)]
@@ -566,7 +604,8 @@ def merge(ctx: Context, files: list[Path], params: dict | None = None) -> Result
     elif ext not in AUDIO_FORMATS:
         ext = "m4a"
     out = ctx.out(first, ext, _("Merged"))
-    same = len({(i.vcodec, i.width, i.height, round(i.fps or 0), i.acodec, i.sample_rate) for i in infos}) == 1
+    same = len({(i.vcodec, i.width, i.height, round(i.fps or 0), i.pix_fmt, i.acodec, i.sample_rate, i.channels,
+                 i.sample_fmt) for i in infos}) == 1
     same_ext = len({filetypes.extension(f) for f in files}) == 1
     if same and same_ext:
         try:

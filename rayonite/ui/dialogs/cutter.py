@@ -17,6 +17,7 @@ from PySide6.QtGui import QColor, QFontMetricsF, QImage, QLinearGradient, QPaint
 from PySide6.QtWidgets import QWidget
 
 from rayonite.engine import av, ffmpeg
+from rayonite.engine.base import EngineError
 from rayonite.i18n import _
 from rayonite.ui import icons
 from rayonite.ui.anim import Animator, clamp
@@ -303,7 +304,13 @@ class Timeline(QWidget):
         b = self.boundary_at(x)
         if b is not None and lanes.adjusted(0, -6, 0, 6).contains(pos):
             self.model._save()
-            self.drag = ("boundary", b)
+            pieces = self.model.pieces
+            if b == 1 and not pieces[0][2] and pieces[1][2]:
+                self.drag = ("trim", "in")  # dragging it back to the start restores the head
+            elif b == len(pieces) - 1 and not pieces[-1][2] and pieces[-2][2]:
+                self.drag = ("trim", "out")
+            else:
+                self.drag = ("boundary", b)
             return
         if lanes.contains(pos):
             t = self.x_to_t(x)
@@ -340,27 +347,46 @@ class Timeline(QWidget):
             t = self._snapped(self.x_to_t(x))
             self._drag_edge(self.drag[1], t)
             self.changed.emit()
+        elif kind == "trim":
+            t = self._snapped(self.x_to_t(x))
+            self._drag_trim(self.drag[1], t)
+            self.changed.emit()
         self.update()
 
     def _drag_edge(self, which: str, t: float) -> None:
-        pieces = self.model.pieces
+        """First move of a trim handle: split off the removed head (or tail) of the clip."""
+        model, pieces = self.model, self.model.pieces
         if which == "in":
-            if pieces[0][2]:
-                if t < MIN_PIECE:
-                    return
-                if self.model.split(t, record=False) is None:
-                    return
-                pieces[0][2] = False
-            # the boundary now sits between a removed first piece and the kept second piece
-            self.drag = ("boundary", 1)
+            # Only ever cut into the first piece, even when the mouse jumped past a split.
+            t = min(t, pieces[0][1] - MIN_PIECE - 1e-6)
+            if t < MIN_PIECE or model.split(t, record=False) is None:
+                return
+            pieces[0][2] = False
         else:
-            if pieces[-1][2]:
-                if self.model.duration - t < MIN_PIECE:
-                    return
-                if self.model.split(t, record=False) is None:
-                    return
-                pieces[-1][2] = False
-            self.drag = ("boundary", len(pieces) - 1)
+            t = max(t, pieces[-1][0] + MIN_PIECE + 1e-6)
+            if model.duration - t < MIN_PIECE or model.split(t, record=False) is None:
+                return
+            pieces[-1][2] = False
+        self.drag = ("trim", which)
+
+    def _drag_trim(self, which: str, t: float) -> None:
+        """Slide a trim boundary; bringing it back to the clip edge restores the trimmed part."""
+        model, pieces = self.model, self.model.pieces
+        if which == "in":
+            if t < MIN_PIECE:
+                pieces[1][0] = 0.0
+                del pieces[0]
+                self.drag = ("edge", "in")
+            else:
+                model.move_boundary(1, t)
+        else:
+            if model.duration - t < MIN_PIECE:
+                pieces[-2][1] = model.duration
+                del pieces[-1]
+                self.drag = ("edge", "out")
+            else:
+                model.move_boundary(len(pieces) - 1, t)
+        self.selected = min(self.selected, len(pieces) - 1)
 
     def _snapped(self, t: float) -> float:
         if abs(self.t_to_x(t) - self.t_to_x(self.playhead)) < 7:
@@ -372,7 +398,7 @@ class Timeline(QWidget):
         return t
 
     def mouseReleaseEvent(self, event) -> None:
-        if self.drag and self.drag[0] in ("boundary", "edge"):
+        if self.drag and self.drag[0] in ("boundary", "edge", "trim"):
             self.changed.emit()
         self.drag = None
 
@@ -695,9 +721,11 @@ class VideoView(QWidget):
 class CutterDialog(ToolDialog):
     def __init__(self, controller, op, files: list[Path]):
         self.info = ffmpeg.probe(files[0])
+        if self.info.duration <= 0:
+            raise EngineError(_("The length of this file cannot be read, so it cannot be cut."))
         is_video = self.info.has_video
         super().__init__(controller, op, files, _("Cut Video") if is_video else _("Cut Audio"), 1000, 780)
-        self.model = CutModel(self.info.duration or 1.0)
+        self.model = CutModel(self.info.duration)
         self.fps = self.info.fps or 25.0
         self.position = 0.0
         self.playing = False
@@ -859,6 +887,8 @@ class CutterDialog(ToolDialog):
             idx = self.model.index_at(self.position)
             if not self.model.pieces[idx][2]:
                 nxt = self.model.next_kept_start(self.position)
+                if nxt is None:  # stopped in a removed tail: start over
+                    nxt = self.model.next_kept_start(0.0)
                 if nxt is not None:
                     self.seek(nxt)
         self.player.play()

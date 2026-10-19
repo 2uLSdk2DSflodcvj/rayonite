@@ -48,6 +48,8 @@ STRINGS: dict[str, str] = {
     "This file has no audio track.": "Ce fichier n'a pas de piste audio.",
     "This file has no video track.": "Ce fichier n'a pas de piste vidéo.",
     "Nothing to export: every part was removed.": "Rien à exporter : toutes les parties ont été supprimées.",
+    "The length of this file cannot be read, so it cannot be cut.":
+        "La durée de ce fichier est illisible : impossible de le couper.",
     "Cut": "Couper",
     "suffix:Cut": "Coupé",
     "Invalid speed.": "Vitesse invalide.",

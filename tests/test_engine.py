@@ -187,6 +187,80 @@ def test_video_tools(workdir):
     assert av.read_metadata(clip)
 
 
+def _make(ffmpeg_args: list[str], out: Path) -> Path:
+    import subprocess
+
+    from rayonite.engine.ffmpeg import ffmpeg_exe
+
+    subprocess.run([ffmpeg_exe(), "-y", "-loglevel", "error", *ffmpeg_args, str(out)], check=True)
+    return out
+
+
+def test_audio_surround_sources(workdir):
+    """Opus and WMA cannot take 5.1(side) from AC-3: they get a stereo downmix."""
+    from rayonite.engine.ffmpeg import probe
+
+    src = _make(["-f", "lavfi", "-i", "sine=frequency=300:sample_rate=48000", "-t", "1",
+                 "-af", "pan=5.1(side)|c0=c0|c1=c0|c2=c0|c3=c0|c4=c0|c5=c0", "-c:a", "ac3"], workdir / "surround.mka")
+    for target in ("opus", "wma"):
+        res = av.convert(ctx(), src, target)
+        assert probe(res.outputs[0]).channels == 2
+
+
+def test_audio_merge_mixed_channels(workdir):
+    """Same codec and rate but mono + stereo must not be byte-concatenated."""
+    from rayonite.engine.ffmpeg import probe
+
+    _make(["-f", "lavfi", "-i", "sine=sample_rate=44100", "-t", "2", "-ac", "1"], workdir / "a_mono.wav")
+    _make(["-f", "lavfi", "-i", "sine=sample_rate=44100", "-t", "1", "-ac", "2"], workdir / "b_stereo.wav")
+    res = run("tool:merge", [workdir / "a_mono.wav", workdir / "b_stereo.wav"])
+    assert abs(probe(res.outputs[0]).duration - 3.0) < 0.1
+
+
+def test_video_merge_leaves_folder_alone(workdir):
+    (workdir / "concat.txt").write_text("keep me", encoding="utf-8")
+    copy = workdir / "clip2.mp4"
+    copy.write_bytes((workdir / "clip.mp4").read_bytes())
+    run("tool:merge", [workdir / "clip.mp4", copy])
+    assert (workdir / "concat.txt").read_text(encoding="utf-8") == "keep me"
+
+
+def test_video_tools_keep_codec_and_rate(workdir):
+    from rayonite.engine.ffmpeg import probe
+
+    # FLV1 cannot go into MP4: the stream-copying tools write MKV instead.
+    flv = _make(["-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10", "-f", "lavfi", "-i",
+                 "sine=sample_rate=44100", "-t", "1", "-c:v", "flv", "-c:a", "libmp3lame"], workdir / "old.flv")
+    assert run("tool:mute", [flv]).outputs[0].suffix == ".mkv"
+    normalized = run("tool:normalize", [flv]).outputs[0]
+    assert normalized.suffix == ".mkv"
+    assert probe(normalized).sample_rate == 44100
+    assert probe(run("tool:normalize", [workdir / "clip.mp4"]).outputs[0]).sample_rate == 44100
+
+
+def test_video_without_duration(workdir):
+    """Live WebM recordings have no duration in their header: it is measured instead."""
+    from rayonite.engine.ffmpeg import probe
+
+    live = _make(["-f", "lavfi", "-i", "testsrc2=size=160x120:rate=10", "-t", "2", "-c:v", "libvpx",
+                  "-live", "1", "-f", "webm"], workdir / "live.webm")
+    assert abs(probe(live).duration - 2.0) < 0.3
+
+
+def test_audio_probe_fallback_details():
+    from rayonite.engine import ffmpeg
+
+    assert ffmpeg._channel_count("2 channels") == 2
+    assert ffmpeg._channel_count("stereo") == 2
+    assert ffmpeg._channel_count("5.1(side)") == 6
+    assert ffmpeg._channel_count("7.1") == 8
+    assert ffmpeg._channel_count("") == 0
+    assert ffmpeg.format_time(59.996, precise=True) == "1:00.00"
+    assert ffmpeg.format_time(3599.997, precise=True) == "1:00:00.00"
+    assert ffmpeg.format_time(61.5) == "1:01"
+    assert ffmpeg.format_time(3725.25, precise=True) == "1:02:05.25"
+
+
 # -- PDF ----------------------------------------------------------------------
 
 @pytest.mark.parametrize("target", ["docx", "jpg", "png", "txt", "md", "pptx", "html", "epub", "xlsx", "tiff"])

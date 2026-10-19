@@ -48,8 +48,8 @@ def tool_env() -> dict:
 def find_tool(name: str) -> str | None:
     if name == "ffprobe" and os.environ.get("RAYONITE_NO_FFPROBE"):
         return None  # exercise the `ffmpeg -i` parser (packaged builds ship ffmpeg only)
-    custom = settings().get(f"{name}_path") if name == "ffmpeg" else ""
-    if custom and Path(custom).is_file():
+    custom = settings().get("ffmpeg_path")
+    if name == "ffmpeg" and custom and Path(custom).is_file():
         return custom
     if name == "ffprobe" and custom:
         sibling = Path(custom).with_name("ffprobe" + EXE)
@@ -138,6 +138,7 @@ def _parse_rate(value: str) -> float:
 
 
 def probe(path: Path) -> MediaInfo:
+    info = None
     ffprobe = find_tool("ffprobe")
     if ffprobe:
         try:
@@ -147,10 +148,34 @@ def probe(path: Path) -> MediaInfo:
                 env=tool_env(),
             )
             if out.returncode == 0:
-                return _from_ffprobe(json.loads(out.stdout.decode("utf-8", "replace")))
+                info = _from_ffprobe(json.loads(out.stdout.decode("utf-8", "replace")))
         except (OSError, ValueError, subprocess.TimeoutExpired):
             pass
-    return _probe_with_ffmpeg(path)
+    if info is None:
+        info = _probe_with_ffmpeg(path)
+    if info.duration <= 0 and (info.has_video or info.has_audio):
+        # Live recordings (browser MediaRecorder WebM, piped muxes) carry no duration: read the file through.
+        info.duration = measure_duration(path)
+    return info
+
+
+_TIME_RE = re.compile(r"time=\s*(\d+):(\d+):(\d+(?:\.\d+)?)")
+
+
+def measure_duration(path: Path) -> float:
+    """Duration found by remuxing every packet to nowhere (no decoding, so it is quick)."""
+    try:
+        out = subprocess.run([ffmpeg_exe(), "-hide_banner", "-nostdin", "-i", str(path), "-map", "0:v?",
+                              "-map", "0:a?", "-c", "copy", "-f", "null", "-"],
+                             capture_output=True, creationflags=NO_WINDOW, stdin=subprocess.DEVNULL,
+                             timeout=300, env=tool_env())
+    except (OSError, subprocess.TimeoutExpired, EngineError):
+        return 0.0
+    times = _TIME_RE.findall(out.stderr.decode("utf-8", "replace"))
+    if not times:
+        return 0.0
+    h, m, s = times[-1]
+    return int(h) * 3600 + int(m) * 60 + float(s)
 
 
 def _from_ffprobe(data: dict) -> MediaInfo:
@@ -218,6 +243,21 @@ def _split_top(text: str) -> list[str]:
     return parts
 
 
+_LAYOUT_CHANNELS = {"mono": 1, "stereo": 2, "2.1": 3, "3.0": 3, "3.0(back)": 3, "quad": 4, "quad(side)": 4,
+                    "4.0": 4, "4.1": 5, "5.0": 5, "5.0(side)": 5, "5.1": 6, "5.1(side)": 6, "6.0": 6,
+                    "6.0(front)": 6, "hexagonal": 6, "6.1": 7, "6.1(back)": 7, "6.1(front)": 7, "7.0": 7,
+                    "7.0(front)": 7, "7.1": 8, "7.1(wide)": 8, "7.1(wide-side)": 8, "octagonal": 8}
+
+
+def _channel_count(field: str) -> int:
+    """'2 channels', 'stereo', '5.1(side)'… as printed by `ffmpeg -i` → number of channels."""
+    m = re.match(r"(\d+) channels", field)
+    if m:
+        return int(m.group(1))
+    layout = field.split()[0] if field else ""
+    return _LAYOUT_CHANNELS.get(layout, _LAYOUT_CHANNELS.get(layout.split("(")[0], 0))
+
+
 def _probe_with_ffmpeg(path: Path) -> MediaInfo:
     try:
         out = subprocess.run([ffmpeg_exe(), "-hide_banner", "-i", str(path)], capture_output=True,
@@ -264,12 +304,7 @@ def _probe_with_ffmpeg(path: Path) -> MediaInfo:
                 hz = _HZ_RE.search(line)
                 if hz:
                     info.sample_rate = int(hz.group(1))
-                if "stereo" in line:
-                    info.channels = 2
-                elif "mono" in line:
-                    info.channels = 1
-                elif "5.1" in line:
-                    info.channels = 6
+                info.channels = _channel_count(parts[2] if len(parts) > 2 else "")
                 if len(parts) > 3:
                     info.sample_fmt = parts[3].split()[0]
         elif "displaymatrix: rotation of" in line:
@@ -348,11 +383,14 @@ def capture(args: list[str], timeout: float = 120) -> bytes:
 
 def format_time(seconds: float, precise: bool = False) -> str:
     seconds = max(0.0, seconds)
-    h = int(seconds // 3600)
-    m = int(seconds % 3600 // 60)
-    s = seconds % 60
     if precise:
-        sec = f"{s:05.2f}"
+        # Round once, to hundredths, so 59.996 s reads 1:00.00 rather than 0:60.00.
+        cs = int(round(seconds * 100))
+        h, rem = divmod(cs, 360000)
+        m, rem = divmod(rem, 6000)
+        sec = f"{rem / 100:05.2f}"
     else:
-        sec = f"{int(s):02d}"
+        h, rem = divmod(int(seconds), 3600)
+        m, s = divmod(rem, 60)
+        sec = f"{s:02d}"
     return f"{h}:{m:02d}:{sec}" if h else f"{m}:{sec}"
