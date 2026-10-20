@@ -328,3 +328,22 @@ def test_redaction_partly_removed_paths(tmp_path):
     a = np.frombuffer(before.samples, np.uint8).astype(int)
     b = np.frombuffer(after.samples, np.uint8).astype(int)
     assert (np.abs(a - b) > 100).mean() < 0.02  # only anti-aliasing differs
+
+
+def test_redaction_one_field_among_several(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=612, height=792)
+    for name, value, y in (("name", "Agent Smith", 100), ("city", "Paris", 200)):
+        widget = pymupdf.Widget()
+        widget.field_type = pymupdf.PDF_WIDGET_TYPE_TEXT
+        widget.field_name, widget.field_value = name, value
+        widget.rect = pymupdf.Rect(72, y, 300, y + 20)
+        page.add_widget(widget)
+    doc.save(str(tmp_path / "form.pdf"))
+    doc.close()
+    box = {"0": [[70 / 612, 98 / 792, 232 / 612, 24 / 792]]}
+    res = _run(pdf.redact, tmp_path / "form.pdf", {"boxes": box})
+    out = pymupdf.open(str(res.outputs[0]))
+    assert [(w.field_name, w.field_value) for w in out[0].widgets()] == [("city", "Paris")]
+    res = _run(pdf.redact, tmp_path / "form.pdf", {"terms": ["smith"]})
+    assert b"smith" not in pymupdf.open(str(res.outputs[0])).tobytes(garbage=0, expand=255).lower()

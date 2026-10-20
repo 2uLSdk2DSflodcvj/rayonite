@@ -36,7 +36,7 @@ def redact(ctx: Context, src: Path, params: dict) -> Result:
     terms = [t.strip() for t in (params.get("terms") or []) if t.strip()]
     count = 0
     deleted_fields: set[int] = set()
-    boxed_pages: dict[int, set[str]] = {}  # page xref -> words the boxes cover
+    boxed_pages: set[int] = set()
     for i, page in enumerate(doc):
         ctx.check()
         ctx.progress(i / doc.page_count * 0.8)
@@ -47,9 +47,7 @@ def redact(ctx: Context, src: Path, params: dict) -> Result:
                              (rect[0] + rect[2]) * page.rect.width, (rect[1] + rect[3]) * page.rect.height)
             areas.append(r * page.derotation_matrix)
         if areas:
-            words = page.get_text("words")
-            boxed_pages[page.xref] = {token for w in words if any(pymupdf.Rect(w[:4]).intersects(a) for a in areas)
-                                      for token in re.findall(r"\w+", _fold(w[4]))}
+            boxed_pages.add(page.xref)
         areas += search(page, terms)
         areas = [a for a in areas if not a.is_empty]
         count += len(areas) + _remove_extras(page, areas, terms, deleted_fields)
@@ -69,7 +67,7 @@ def redact(ctx: Context, src: Path, params: dict) -> Result:
                 page.add_redact_annot(r, fill=(0, 0, 0))
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
                                   graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED)
-            page = doc.reload_page(page)  # the Page caches its image list, now out of date
+            page._image_info = None  # PyMuPDF caches image placements; redaction replaced some images
             removed = _removed_paint(log, page.get_bboxlog())
             done, missing = _redraw_line_art(page, areas, drawings, log)
             region = pymupdf.Rect()
@@ -266,10 +264,10 @@ def _decode_pdf_string(token: bytes) -> str:
     return raw.decode("latin-1")
 
 
-def scrub_text_keys(data: bytes, terms: list[str], hidden_words: set[str] = frozenset()) -> bytes:
+def scrub_text_keys(data: bytes, terms: list[str], clear_actual_text: bool = False) -> bytes:
     """Delete the /ActualText, /Alt and /E entries (inline marked-content properties, nested dicts) whose
-    string contains a term, and the /ActualText holding a word a box covered: text extraction then falls
-    back to the glyphs, which redaction already cleaned."""
+    string contains a term, and every /ActualText when clear_actual_text is set: text extraction then
+    falls back to the glyphs, which redaction already cleaned."""
     out, pos = bytearray(), 0
     for m in _TEXT_KEYS.finditer(data):
         if m.start() < pos:
@@ -282,12 +280,7 @@ def scrub_text_keys(data: bytes, terms: list[str], hidden_words: set[str] = froz
             text = _decode_pdf_string(data[start:end])
         except ValueError:
             continue
-        folded = _fold(text)
-        tokens = set(re.findall(r"\w+", folded))
-        # Substrings: the replacement text and the glyphs may split words differently (hyphens, ligatures).
-        covered = m.group(1) == b"ActualText" and any(w in folded if len(w) > 1 else w in tokens
-                                                       for w in hidden_words)
-        if covered or mentions(text, terms):
+        if (clear_actual_text and m.group(1) == b"ActualText") or mentions(text, terms):
             out += data[pos:m.start()]
             pos = end
     if not out:
@@ -295,7 +288,7 @@ def scrub_text_keys(data: bytes, terms: list[str], hidden_words: set[str] = froz
     return bytes(out + data[pos:])
 
 
-def _scrub_document(doc, terms: list[str], boxed_pages: dict[int, set[str]], deleted_fields: set[int]) -> int:
+def _scrub_document(doc, terms: list[str], boxed_pages: set[int], deleted_fields: set[int]) -> int:
     pymupdf = _pymupdf()
     changed = 0
     if terms:
@@ -321,13 +314,14 @@ def _scrub_document(doc, terms: list[str], boxed_pages: dict[int, set[str]], del
     if not terms and not boxed_pages:
         return changed
     # Alternate texts: in tagged structure elements and marked-content properties (objects), and inline
-    # in the content streams. ActualText repeating a word a box covered goes too.
-    page_streams: dict[int, set[str]] = {}
+    # in the content streams. On pages redacted with boxes, every ActualText goes: which glyphs a
+    # replacement text covers cannot be told reliably (hyphenation, ligatures), and it may repeat the
+    # hidden text.
+    page_streams: dict[int, bool] = {}
     for page in doc:
         if terms or page.xref in boxed_pages:
-            hidden = boxed_pages.get(page.xref, set())
             for xref in page.get_contents() + [x[0] for x in page.get_xobjects()]:
-                page_streams[xref] = page_streams.get(xref, set()) | hidden
+                page_streams[xref] = page_streams.get(xref, False) or page.xref in boxed_pages
     for xref in range(1, doc.xref_length()):
         try:
             is_stream = doc.xref_is_stream(xref)
@@ -345,8 +339,8 @@ def _scrub_document(doc, terms: list[str], boxed_pages: dict[int, set[str]], del
         if is_stream or not re.search(r"/(ActualText|Alt|E)\b", source):
             continue
         kind, pg = doc.xref_get_key(xref, "Pg")
-        hidden = boxed_pages.get(int(pg.split()[0]), set()) if kind == "xref" else set()
-        new = scrub_text_keys(source.encode("latin-1", "replace"), terms, hidden)
+        on_boxed_page = kind == "xref" and int(pg.split()[0]) in boxed_pages
+        new = scrub_text_keys(source.encode("latin-1", "replace"), terms, on_boxed_page)
         if new != source.encode("latin-1", "replace"):
             doc.update_object(xref, new.decode("latin-1"))
             changed += 1
