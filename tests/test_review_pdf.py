@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pymupdf
 
 from rayonite.engine import pdf
@@ -45,7 +47,9 @@ def test_redaction_removes_hidden_copies(tmp_path):
     doc = pymupdf.open(str(res.outputs[0]))
     page = doc[0]
     assert "smith" not in page.get_text().lower()
-    assert not [d for d in page.get_drawings() if d["type"] == "s"]  # the whole touched line is gone
+    box_rect = pymupdf.Rect(90, 290, 200, 310)
+    lines = [d["rect"] for d in page.get_drawings() if d["type"] == "s"]
+    assert lines and all(r.x0 > box_rect.x1 for r in lines)  # only the visible part of the line came back
     assert not list(page.widgets())
     assert not [a for a in page.annots() if "smith" in (a.info.get("content") or "").lower()]
     assert not [link for link in page.get_links() if "smith" in link.get("uri", "")]
@@ -57,25 +61,101 @@ def test_redaction_removes_hidden_copies(tmp_path):
     doc.close()
 
 
-def test_redaction_keeps_backgrounds_and_rules(tmp_path):
+def _pixels(page, dpi=72):
+    import numpy as np
+
+    pix = page.get_pixmap(dpi=dpi)
+    return np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n).astype(int)
+
+
+def test_redaction_keeps_what_stays_visible(tmp_path):
+    import numpy as np
+
     doc = pymupdf.open()
     page = doc.new_page(width=600, height=400)
     page.draw_rect(page.rect, color=None, fill=(0.1, 0.1, 0.3))  # slide background
     page.insert_text((50, 100), "Salary of Agent Smith: 98,000", fontsize=14, color=(1, 1, 1))
     page.draw_line((40, 120), (560, 120), color=(1, 1, 1), width=1)  # table rule crossing the box
-    page.draw_rect((200, 150, 260, 170), color=None, fill=(1, 0, 0))  # chart bar
+    page.draw_rect((200, 150, 260, 170), color=None, fill=(1, 0, 0))  # chart bar whose end is hidden
+    shape = page.new_shape()  # a barcode: one path made of several rectangles
+    for x in range(400, 440, 8):
+        shape.draw_rect((x, 300, x + 4, 340))
+    shape.finish(fill=(0, 0, 0), color=None)
+    shape.commit()
     src = tmp_path / "slide.pdf"
     doc.save(str(src))
     doc.close()
-    # Box over the amount and the end of the bar.
-    box = {"0": [[230 / 600, 80 / 400, 140 / 600, 100 / 400]]}
-    res = _run(pdf.redact, src, {"boxes": box})
-    page = pymupdf.open(str(res.outputs[0]))[0]
-    rects = [(d["type"], tuple(round(v) for v in d["rect"])) for d in page.get_drawings()]
-    assert ("f", (0, 0, 600, 400)) in rects  # the background is back, underneath the text
+    box = pymupdf.Rect(230, 80, 370, 180)
+    boxes = {"0": [[box.x0 / 600, box.y0 / 400, box.width / 600, box.height / 400],
+                   [405 / 600, 290 / 400, 10 / 600, 60 / 400]]}
+    res = _run(pdf.redact, src, {"boxes": boxes})
+    before, page = _pixels(pymupdf.open(str(src))[0]), pymupdf.open(str(res.outputs[0]))[0]
+    after = _pixels(page)
+    outside = np.ones(before.shape[:2], bool)
+    outside[78:183, 228:373] = False
+    outside[288:353, 403:418] = False
+    assert np.abs(before - after).max(axis=2)[outside].max() < 40  # nothing visible was lost
     assert "Salary of" in page.get_text()
-    assert ("s", (40, 120, 560, 120)) in rects
-    assert ("f", (200, 150, 260, 170)) not in rects  # its end was hidden: the bar's length is secret
+    # Nothing red is drawn under the box: the bar's hidden length is gone from the file.
+    assert all(d["rect"].x1 <= box.x0 + 0.5 for d in page.get_drawings() if d.get("fill") == (1.0, 0.0, 0.0))
+
+
+def test_redaction_union_of_boxes_and_gradients(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=400)
+    shading = doc.get_new_xref()
+    doc.update_object(shading, "<</ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 600 0] /Function "
+                               "<</FunctionType 2 /Domain [0 1] /C0 [0.1 0.2 0.6] /C1 [0.9 0.9 1] /N 1>>>>")
+    pattern = doc.get_new_xref()
+    doc.update_object(pattern, f"<</Type /Pattern /PatternType 2 /Shading {shading} 0 R>>")
+    content = doc.get_new_xref()
+    doc.update_object(content, "<<>>")
+    doc.update_stream(content, b"/Pattern cs /P0 scn 0 0 600 400 re f 1 0 0 rg 200 230 60 20 re f")
+    doc.xref_set_key(page.xref, "Contents", f"{content} 0 R")
+    doc.xref_set_key(page.xref, "Resources", f"<</Pattern<</P0 {pattern} 0 R>>>>")
+    src = tmp_path / "grad.pdf"
+    doc.save(str(src))
+    doc.close()
+    # Two stacked boxes that together hide the end of the red bar (y 150..170 on screen).
+    boxes = {"0": [[240 / 600, 140 / 400, 40 / 600, 20 / 400], [240 / 600, 160 / 400, 40 / 600, 20 / 400]]}
+    res = _run(pdf.redact, src, {"boxes": boxes})
+    out = pymupdf.open(str(res.outputs[0]))
+    page = out[0]
+    assert all(d["rect"].x1 <= 240.5 for d in page.get_drawings() if d.get("fill") == (1.0, 0.0, 0.0))
+    assert abs(_pixels(page)[50, 100] - _pixels(pymupdf.open(str(src))[0])[50, 100]).max() < 40  # gradient kept
+    raw = out.tobytes(garbage=0, expand=255)
+    assert b"200 230 60 20 re" not in raw
+
+
+def test_redaction_marked_content_and_form_scripts(tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=300)
+    page.insert_text((50, 50), "Visible", fontsize=12)
+    content = doc.get_new_xref()
+    doc.update_object(content, "<<>>")
+    doc.update_stream(content, b"/Span <</ActualText (Agent \\(Smith\\))>> BDC BT /F1 12 Tf 50 200 Td "
+                               b"(A. S.) Tj ET EMC")
+    contents = doc.xref_get_key(page.xref, "Contents")
+    doc.xref_set_key(page.xref, "Contents", f"[{contents[1].strip('[]')} {content} 0 R]")
+    doc.save(str(tmp_path / "tagged.pdf"))
+    doc.close()
+    res = _run(pdf.redact, tmp_path / "tagged.pdf", {"terms": ["smith"]})
+    out = pymupdf.open(str(res.outputs[0]))
+    assert b"smith" not in out.tobytes(garbage=0, expand=255).lower()
+    assert "Visible" in out[0].get_text()
+
+
+def test_redaction_turkish_spelling(tmp_path):
+    doc = pymupdf.open()
+    font = Path(__file__).resolve().parents[1] / "rayonite" / "assets" / "fonts" / "Inter-Regular.otf"
+    doc.new_page().insert_text((72, 72), "Sayın IŞIK ve Şahin", fontsize=12, fontname="inter", fontfile=str(font))
+    doc.save(str(tmp_path / "tr.pdf"))
+    doc.close()
+    from rayonite.engine import redaction
+
+    page = pymupdf.open(str(tmp_path / "tr.pdf"))[0]
+    assert redaction.search(page, ["Işık"]) and redaction.search(page, ["ŞAHİN"])
+    assert redaction.mentions("Sayın IŞIK", ["ışık"]) and redaction.scrub("Bay IŞIK", ["ışık"]) == "Bay █████"
 
 
 def test_pdf_text_is_not_markup():
