@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import shutil
 from pathlib import Path
 
 from rayonite import filetypes
@@ -88,13 +89,15 @@ def convert(ctx: Context, src: Path, target: str) -> Result:
         if produced != named:
             produced.rename(named)
         res = pdf.to_images(ctx, named, target, dpi=200)
-        # Outputs were created next to the temp PDF: move them next to the source.
+        # Outputs were created next to the temp PDF (unless an output folder is set): move them next to the source.
         final: list[Path] = []
         for item in res.outputs:
-            if item.is_dir():
+            if item.parent != named.parent:
+                final.append(item)
+            elif item.is_dir():
                 dest = ctx.out_dir(src, target.upper())
                 for child in sorted(item.iterdir()):
-                    child.rename(dest / child.name)
+                    shutil.move(str(child), str(dest / child.name))  # the temp dir may be on another drive
                 final.append(dest)
             else:
                 dest = ctx.out(src, target)

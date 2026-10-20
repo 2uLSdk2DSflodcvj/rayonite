@@ -53,14 +53,26 @@ def _is_within(base: Path, target: Path) -> bool:
     try:
         target.resolve().relative_to(base.resolve())
         return True
-    except ValueError:
+    except (ValueError, RuntimeError):  # RuntimeError: a symlink loop, before Python 3.13
         return False
+
+
+def _tar_tool() -> list[str] | None:
+    for name in ("bsdtar", "tar"):
+        found = shutil.which(name)
+        if found:
+            return [found]
+    return None
 
 
 def extract_to(ctx: Context, src: Path, dest: Path) -> None:
     ext = filetypes.extension(src)
     dest.mkdir(parents=True, exist_ok=True)
-    if ext == "zip" or zipfile.is_zipfile(src):
+    # Tar first: a plain tar ending with a .docx or .zip member also passes is_zipfile(). A tar extension
+    # also counts (.tar.zst, which tarfile cannot sniff), unless the file is really a misnamed ZIP.
+    tar_ext = ext.startswith("tar") or ext in ("tgz", "tbz2", "txz")
+    is_tar = ext != "zip" and (_is_tar(src) or (tar_ext and not zipfile.is_zipfile(src)))
+    if not is_tar and (ext == "zip" or zipfile.is_zipfile(src)):
         with zipfile.ZipFile(src) as zf:
             members = zf.infolist()
             for i, info in enumerate(members):
@@ -83,21 +95,28 @@ def extract_to(ctx: Context, src: Path, dest: Path) -> None:
                 with zf.open(info) as source, target.open("wb") as sink:
                     shutil.copyfileobj(source, sink)
         return
-    if ext.startswith("tar") or ext in ("tgz", "tbz2", "txz") or _is_tar(src):
-        with tarfile.open(src) as tf:
-            try:
-                tf.extractall(dest, filter="data")
-            except TypeError:  # Python without extraction filters
-                safe = [m for m in tf.getmembers() if _is_within(dest, dest / m.name) and not m.issym() and not m.islnk()]
-                tf.extractall(dest, members=safe)
-        return
+    if is_tar:
+        try:
+            tf = tarfile.open(src)
+        except (tarfile.ReadError, tarfile.CompressionError):
+            tf = None  # e.g. .tar.zst, which tarfile reads only from Python 3.14: try an external tool
+        if tf is not None:
+            with tf:
+                try:
+                    tf.extractall(dest, filter="data")
+                except TypeError:  # Python without extraction filters
+                    safe = [m for m in tf.getmembers()
+                            if _is_within(dest, dest / m.name) and not m.issym() and not m.islnk()]
+                    tf.extractall(dest, members=safe)
+            return
     single = {"gz": gzip.open, "bz2": bz2.open, "xz": lzma.open}
     if ext in single:
         target = dest / filetypes.stem(src)
         with single[ext](src, "rb") as source, target.open("wb") as sink:
             shutil.copyfileobj(source, sink)
         return
-    tool = external_extractor()
+    # 7-Zip would only strip the compression layer of a tar and leave the .tar behind.
+    tool = (_tar_tool() if is_tar else None) or external_extractor()
     if not tool:
         raise EngineError(_("Extracting this archive needs 7-Zip (or unrar) to be installed."))
     name = Path(tool[0]).name.lower()
@@ -110,6 +129,9 @@ def extract_to(ctx: Context, src: Path, dest: Path) -> None:
     proc = run_process(ctx, cmd)
     if proc.returncode != 0:
         raise EngineError(_("Could not extract the archive.") + "\n" + last_lines(proc.stderr or proc.stdout))
+    # As tarfile's "data" filter does: no link may lead out of the folder (pack() would copy its target).
+    for path in [p for p in dest.rglob("*") if p.is_symlink() and not _is_within(dest, p)]:
+        path.unlink()
 
 
 def _is_tar(path: Path) -> bool:

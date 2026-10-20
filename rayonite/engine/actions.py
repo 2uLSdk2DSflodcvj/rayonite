@@ -85,13 +85,13 @@ TERMINALS_LINUX = [
 def open_terminal(path: Path) -> None:
     folder = path if path.is_dir() else path.parent
     if sys.platform == "win32":
+        # The folder goes through cwd only: wt splits its arguments at ';' and PowerShell would parse quotes.
         wt = shutil.which("wt")
-        if wt and _spawn([wt, "-d", str(folder)]):
+        if wt and _spawn([wt, "-d", "."], cwd=str(folder)):
             return
         ps = shutil.which("pwsh") or shutil.which("powershell")
         if ps:
-            subprocess.Popen([ps, "-NoExit", "-Command", f"Set-Location -LiteralPath '{folder}'"],
-                             creationflags=subprocess.CREATE_NEW_CONSOLE, cwd=str(folder))
+            subprocess.Popen([ps, "-NoExit"], creationflags=subprocess.CREATE_NEW_CONSOLE, cwd=str(folder))
             return
         subprocess.Popen(["cmd", "/K"], creationflags=subprocess.CREATE_NEW_CONSOLE, cwd=str(folder))
         return

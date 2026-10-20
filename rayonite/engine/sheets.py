@@ -7,14 +7,18 @@ import datetime as dt
 import html as htmllib
 import io
 import json
+import math
+import re
 from pathlib import Path
 
 from rayonite import filetypes
 from rayonite.engine import office
 from rayonite.engine.base import Context, EngineError, Result
+from rayonite.engine.documents import read_text_file
 from rayonite.i18n import _
 
 TARGETS = ["xlsx", "csv", "tsv", "ods", "json", "html", "md", "pdf"]
+_DECIMAL = re.compile(r"-?(?:0|[1-9]\d*)?\.\d+")  # '12.50', '3.00', '.75'
 
 Sheet = tuple[str, list[list]]
 
@@ -30,7 +34,8 @@ def targets_for(path: Path) -> list[str]:
 # Readers
 # ---------------------------------------------------------------------------
 
-def read(ctx: Context | None, src: Path) -> list[Sheet]:
+def read(ctx: Context | None, src: Path, decimals: bool = False) -> list[Sheet]:
+    """decimals: also read CSV values such as '12.50' as numbers, for a spreadsheet that must add them up."""
     ext = filetypes.normalized_format(src)
     if ext in ("xlsx", "xlsm"):
         return read_xlsx(src)
@@ -39,7 +44,7 @@ def read(ctx: Context | None, src: Path) -> list[Sheet]:
     if ext == "ods":
         return read_ods(src)
     if ext in ("csv", "tsv"):
-        return [(filetypes.stem(src), read_delimited(src, "\t" if ext == "tsv" else None))]
+        return [(filetypes.stem(src), read_delimited(src, "\t" if ext == "tsv" else None, decimals))]
     if ext == "json":
         return [(filetypes.stem(src), json_to_rows(json.loads(src.read_text(encoding="utf-8-sig"))))]
     if ext == "numbers" and ctx is not None:
@@ -120,23 +125,19 @@ def read_ods(src: Path) -> list[Sheet]:
     return sheets
 
 
-def read_delimited(src: Path, delimiter: str | None = None) -> list[list]:
-    raw = src.read_bytes()
-    for enc in ("utf-8-sig", "cp1252", "latin-1"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
+def read_delimited(src: Path, delimiter: str | None = None, decimals: bool = False) -> list[list]:
+    text = read_text_file(src)  # also UTF-16, as in Excel's "Unicode Text" export
     if delimiter is None:
         try:
             delimiter = csv.Sniffer().sniff(text[:20000], delimiters=",;\t|").delimiter
         except csv.Error:
             delimiter = ","
-    return [_coerce_row(row) for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
+    return [_coerce_row(row, decimals) for row in csv.reader(io.StringIO(text), delimiter=delimiter)]
 
 
-def _coerce_row(row: list[str]) -> list:
+def _coerce_row(row: list[str], decimals: bool = False) -> list:
+    """Numbers only when written back identically: '2.50', '007', '+336…', '1E5' or long IDs stay text.
+    With decimals, plain decimals such as '2.50' become numbers too."""
     out = []
     for value in row:
         v = value.strip()
@@ -144,11 +145,15 @@ def _coerce_row(row: list[str]) -> list:
             out.append(None)
             continue
         try:
-            if v.lstrip("-").isdigit() and not (len(v) > 1 and v.lstrip("-").startswith("0")):
-                out.append(int(v))
+            n = int(v)
+            if str(n) == v and len(v.lstrip("-")) <= 15:  # spreadsheets keep 15 significant digits
+                out.append(n)
                 continue
+        except ValueError:
+            pass
+        try:
             f = float(v)
-            if v.lower() not in ("nan", "inf", "-inf", "infinity"):
+            if math.isfinite(f) and (_text(f) == v or (decimals and _DECIMAL.fullmatch(v))):
                 out.append(f)
                 continue
         except ValueError:
@@ -214,6 +219,7 @@ def _text(value) -> str:
 
 def write_xlsx(sheets: list[Sheet], out: Path) -> None:
     from openpyxl import Workbook
+    from openpyxl.cell.cell import ILLEGAL_CHARACTERS_RE
     from openpyxl.styles import Font, PatternFill
     from openpyxl.utils import get_column_letter
 
@@ -228,8 +234,14 @@ def write_xlsx(sheets: list[Sheet], out: Path) -> None:
             i += 1
         used.add(title)
         ws = wb.create_sheet(title)
-        for row in rows:
-            ws.append([v if not isinstance(v, str) or not v.startswith("=") else "'" + v for v in row])
+        for r, row in enumerate(rows, 1):
+            values = [ILLEGAL_CHARACTERS_RE.sub("", v) if isinstance(v, str) else v for v in row]
+            ws.append(values)
+            for c, v in enumerate(values, 1):
+                if isinstance(v, str) and v.startswith("="):  # text, not a formula
+                    cell = ws.cell(r, c)
+                    cell.data_type = "s"
+                    cell.quotePrefix = True
         if rows:
             for cell in ws[1]:
                 cell.font = Font(bold=True)
@@ -325,15 +337,18 @@ def convert(ctx: Context, src: Path, target: str) -> Result:
         out.write_bytes(produced.read_bytes())
         return Result([out])
     ctx.progress(0.1)
-    sheets = read(ctx, src)
+    sheets = read(ctx, src, decimals=target in ("xlsx", "ods"))
     ctx.check()
     ctx.progress(0.5)
     if not sheets:
         raise EngineError(_("This spreadsheet is empty."))
     if target in ("csv", "tsv", "json", "md") and len(sheets) > 1:
+        from rayonite.naming import unique_path
+
         folder = ctx.out_dir(src, target.upper())
         for name, rows in sheets:
-            path = folder / f"{filetypes.stem(src)} - {_safe(name)}.{target}"
+            # Distinct sheet names can give the same file name ('A<B' and 'A>B' both give 'A_B').
+            path = unique_path(folder / f"{filetypes.stem(src)} - {_safe(name)}.{target}")
             _write_single(target, rows, path)
         return Result([folder])
     out = ctx.out(src, target)

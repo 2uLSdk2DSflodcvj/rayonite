@@ -23,6 +23,8 @@ class Cue:
 
 def targets_for(path: Path) -> list[str]:
     own = filetypes.normalized_format(path)
+    if own == "sub":  # MicroDVD, SubViewer or VobSub: parse() only reads "-->" timings
+        return []
     return [t for t in TARGETS if t != own]
 
 
@@ -40,8 +42,13 @@ def _parse_time(value: str) -> float:
 def parse(src: Path) -> list[Cue]:
     text = read_text_file(src).replace("\r\n", "\n").replace("\r", "\n")
     ext = filetypes.normalized_format(src)
-    if ext in ("ass", "ssa"):
-        return _parse_ass(text)
+    cues = _parse_ass(text) if ext in ("ass", "ssa") else _parse_timed(text)
+    if not cues:
+        raise EngineError(_("No subtitles found in this file."))
+    return cues
+
+
+def _parse_timed(text: str) -> list[Cue]:
     cues = []
     for block in re.split(r"\n\s*\n", text):
         lines = [l for l in block.strip("\n").split("\n")]
@@ -56,16 +63,19 @@ def parse(src: Path) -> list[Cue]:
                 if body:
                     cues.append(Cue(start, end, body))
                 break
-    if not cues:
-        raise EngineError(_("No subtitles found in this file."))
     return cues
 
 
 def _parse_ass(text: str) -> list[Cue]:
     cues = []
     fields: list[str] = []
+    section = ""
     for line in text.split("\n"):
-        if line.startswith("Format:") and not fields:
+        if line.strip().startswith("["):
+            section = line.strip().lower()
+        elif section not in ("", "[events]"):  # [V4+ Styles] has its own Format line
+            continue
+        elif line.startswith("Format:"):
             fields = [f.strip().lower() for f in line[7:].split(",")]
         elif line.startswith("Dialogue:") and fields:
             parts = line[9:].split(",", len(fields) - 1)

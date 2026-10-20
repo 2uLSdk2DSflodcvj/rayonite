@@ -38,6 +38,14 @@ def _quoted(cmd: list[str]) -> str:
     return " ".join(shlex.quote(c) for c in cmd)
 
 
+def _desktop_exec(cmd: list[str]) -> str:
+    """Exec= value per the Desktop Entry spec: each argument double-quoted, then key-file escaped, % doubled."""
+    if "%" in cmd[0]:  # GLib looks the program up before turning %% back into %
+        cmd = ["sh", "-c", 'exec "$0" "$@"', *cmd]
+    quoted = ('"' +"".join("\\" + c if c in '"`$\\' else c for c in arg) + '"' for arg in cmd)
+    return " ".join(q.replace("\\", "\\\\").replace("%", "%%") for q in quoted)
+
+
 def _icon_path() -> str:
     from rayonite.ui.theme import ASSETS
 
@@ -155,7 +163,7 @@ def _mime_types() -> list[str]:
 
 
 def _desktop_entry(extra_args: str = "%F", autostart: bool = False) -> str:
-    cmd = _quoted(launch_command())
+    cmd = _desktop_exec(launch_command())
     lines = [
         "[Desktop Entry]",
         "Type=Application",
@@ -201,7 +209,7 @@ def _linux_menu_paths() -> dict[str, Path]:
 def _linux_install_menu() -> None:
     _linux_install_icon()
     paths = _linux_menu_paths()
-    cmd = _quoted(launch_command())
+    cmd, exec_cmd = _quoted(launch_command()), _desktop_exec(launch_command())
     paths["desktop"].parent.mkdir(parents=True, exist_ok=True)
     paths["desktop"].write_text(_desktop_entry(), encoding="utf-8")
     script = f"#!/bin/sh\n# Rayonite: open the selected files in the wheel\nexec {cmd} \"$@\"\n"
@@ -211,11 +219,11 @@ def _linux_install_menu() -> None:
         paths[key].chmod(0o755)
     paths["nemo"].parent.mkdir(parents=True, exist_ok=True)
     paths["nemo"].write_text(
-        "[Nemo Action]\nName=Rayonite\nComment=" + _("Open with Rayonite") + f"\nExec={cmd} %F\nIcon-Name=rayonite\n"
-        "Selection=notnone\nExtensions=any;\n", encoding="utf-8")
+        "[Nemo Action]\nName=Rayonite\nComment=" + _("Open with Rayonite") + f"\nExec={exec_cmd} %F\n"
+        "Icon-Name=rayonite\nSelection=notnone\nExtensions=any;\n", encoding="utf-8")
     service = ("[Desktop Entry]\nType=Service\nMimeType=all/allfiles;inode/directory;\nActions=rayonite;\n"
                "X-KDE-ServiceTypes=KonqPopupMenu/Plugin\nX-KDE-Priority=TopLevel\n\n"
-               "[Desktop Action rayonite]\nName=" + _("Open with Rayonite") + f"\nIcon=rayonite\nExec={cmd} %F\n")
+               "[Desktop Action rayonite]\nName=" + _("Open with Rayonite") + f"\nIcon=rayonite\nExec={exec_cmd} %F\n")
     for key in ("dolphin6", "dolphin5"):
         paths[key].parent.mkdir(parents=True, exist_ok=True)
         paths[key].write_text(service, encoding="utf-8")

@@ -73,6 +73,10 @@ def _xml_to_obj(el):
             obj[key].append(value)
         else:
             obj[key] = value
+    # Mixed content ("<p>Hello <b>world</b> and goodbye</p>"): keep the text around the children too.
+    texts = [t.strip() for t in (el.text, *(child.tail for child in children)) if t and t.strip()]
+    if texts:
+        obj["#text"] = " ".join(texts)
     return obj
 
 

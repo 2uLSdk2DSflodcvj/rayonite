@@ -23,6 +23,12 @@ from rayonite.i18n import _
 BASE_TARGETS = ["pdf", "docx", "md", "txt", "html", "epub"]
 OFFICE_TARGETS = ["odt", "rtf"]
 OFFICE_SOURCES = {"docx", "doc", "odt", "rtf", "docm", "dotx", "pages"}
+# Characters XML (so DOCX and EPUB) cannot hold, e.g. the ESC of ANSI colours in a log file.
+_XML_ILLEGAL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]")
+_XML_NAME = re.compile(r"[A-Za-z_][\w.-]*\Z")  # tag or attribute name without a namespace prefix
+_BLOCK_TAGS = {"address", "article", "aside", "blockquote", "dd", "details", "dialog", "div", "dl", "dt", "fieldset",
+               "figcaption", "figure", "footer", "form", "h1", "h2", "h3", "h4", "h5", "h6", "header", "hgroup", "hr",
+               "li", "main", "nav", "ol", "p", "pre", "section", "table", "ul"}
 
 CSS = """
 body { font-family: 'Inter', 'Segoe UI', 'Helvetica Neue', Arial, sans-serif; font-size: 11pt;
@@ -142,11 +148,13 @@ def _html_body(text: str, base_dir: Path) -> tuple[str, str]:
     title = soup.title.get_text(strip=True) if soup.title else ""
     for tag in soup(["script", "style", "noscript", "iframe", "form", "nav"]):
         tag.decompose()
+    base = base_dir.resolve()
     for img in soup.find_all("img"):
         src = img.get("src", "")
         if src and not src.startswith(("data:", "http:", "https:")):
             local = (base_dir / src).resolve()
-            if local.is_file():
+            # Only images from the page's own folder: a crafted page must not pull other local files in.
+            if local.is_file() and local.is_relative_to(base) and filetypes.category(local) == filetypes.IMAGE:
                 img["src"] = _data_uri(local.read_bytes(), local.suffix)
     body = soup.body or soup
     return body.decode_contents(), title
@@ -288,6 +296,39 @@ def _extract_images(html: str, folder: Path) -> str:
     return re.sub(r'src="data:(image/[\w+.-]+);base64,([^"]+)"', repl, html)
 
 
+def _box_inline_images(soup) -> None:
+    """Put inline content holding an image in its own <div> when it sits among blocks: otherwise MuPDF's
+    Story silently drops about a page of the text after such an image when it does not fit on the page."""
+    from bs4 import Tag
+
+    for parent in [soup, *soup.find_all(True)]:
+        children = list(parent.children)
+        if not any(getattr(c, "name", None) in _BLOCK_TAGS for c in children):
+            continue
+        run: list = []
+        for node in [*children, None]:
+            if node is not None and getattr(node, "name", None) not in _BLOCK_TAGS:
+                run.append(node)
+                continue
+            if any(isinstance(n, Tag) and (n.name == "img" or n.find("img")) for n in run):
+                div = soup.new_tag("div")
+                run[0].insert_before(div)
+                for n in run:
+                    div.append(n.extract())
+            run = []
+
+
+def _drop_xml_illegal(soup) -> None:
+    """Characters XML cannot hold, removed once parsed: references such as &#27; (kept as is in Markdown
+    output) only become characters then."""
+    for s in soup.find_all(string=_XML_ILLEGAL):
+        s.replace_with(type(s)(_XML_ILLEGAL.sub("", s)))
+    for tag in soup.find_all(True):
+        for attr, value in tag.attrs.items():
+            tag[attr] = (_XML_ILLEGAL.sub("", value) if isinstance(value, str)
+                         else [_XML_ILLEGAL.sub("", v) for v in value])
+
+
 def html_to_pdf(ctx: Context, html: str, out: Path, title: str = "") -> None:
     import pymupdf
     from bs4 import BeautifulSoup
@@ -310,6 +351,7 @@ def html_to_pdf(ctx: Context, html: str, out: Path, title: str = "") -> None:
                         del img["height"]
             except Exception:
                 pass
+    _box_inline_images(soup)
     archive = pymupdf.Archive(str(folder))
     story = pymupdf.Story(html=str(soup), user_css=PDF_CSS, archive=archive)
     writer = pymupdf.DocumentWriter(str(out))
@@ -344,8 +386,9 @@ def html_to_docx(html: str, out: Path, title: str = "") -> None:
     normal.font.name = "Calibri"
     normal.font.size = Pt(11)
     if title:
-        doc.core_properties.title = title
+        doc.core_properties.title = _XML_ILLEGAL.sub("", title)
     soup = BeautifulSoup(html, "html.parser")
+    _drop_xml_illegal(soup)
     root = soup.body or soup
     writer = _DocxWriter(doc)
     for child in list(root.children):
@@ -535,8 +578,22 @@ class _DocxWriter:
 
 def write_epub(html: str, out: Path, title: str, author: str = "", language: str = "en") -> None:
     from bs4 import BeautifulSoup
+    from bs4.element import PreformattedString
 
+    title, author = _XML_ILLEGAL.sub("", title), _XML_ILLEGAL.sub("", author)
     soup = BeautifulSoup(html, "html.parser")
+    _drop_xml_illegal(soup)
+    # Chapters are XHTML: drop comments and declarations (Word's <![if !vml]>), and the namespace prefixes
+    # (Word's <o:p>, v:shapes="...") that would be undeclared there.
+    for node in soup.find_all(string=lambda s: isinstance(s, PreformattedString)):
+        node.extract()
+    for tag in soup.find_all(True):
+        if not _XML_NAME.match(tag.name):
+            tag.unwrap()
+            continue
+        for attr in list(tag.attrs):
+            if not (_XML_NAME.match(attr) or attr.startswith(("xml:", "xmlns:"))):
+                del tag[attr]
     images: list[tuple[str, bytes, str]] = []
     for img in soup.find_all("img"):
         m = re.match(r"data:(image/[\w+.-]+);base64,(.*)", img.get("src", ""), re.S)
@@ -622,7 +679,13 @@ def convert(ctx: Context, src: Path, target: str) -> Result:
     target = target.lower()
     own = filetypes.normalized_format(src)
     if office.available() and (target in OFFICE_TARGETS or (own in OFFICE_SOURCES and target in ("pdf", "docx"))):
-        produced = office.convert(ctx, src, target)
+        source = src
+        if own not in OFFICE_SOURCES:
+            # LibreOffice reads Markdown as plain text, cannot open EPUB and has no RTF export for HTML.
+            body, title = read_as_html(ctx, src)
+            source = ctx.temp_dir() / f"{filetypes.stem(src)}.docx"
+            html_to_docx(body, source, title)
+        produced = office.convert(ctx, source, target)
         out = ctx.out(src, target)
         out.write_bytes(produced.read_bytes())
         return Result([out])
