@@ -258,3 +258,73 @@ def test_redaction_images_hold_nothing_under_boxes(tmp_path):
             assert (under.max(axis=0) - under.min(axis=0)).max() < 40, f"image {xref} keeps content under the box"
             checked += 1
     assert checked  # the patch and the photo both overlap the box
+
+
+def test_redaction_boxed_actual_text_and_smoothed_images(tmp_path):
+    import io
+
+    import numpy as np
+    from PIL import Image
+
+    # Replacement text split differently from the glyphs (hyphenation): the boxed number must go.
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=400)
+    page.insert_text((50, 50), "Header", fontsize=12)
+    font = page.get_fonts()[0][4]
+    content = doc.get_new_xref()
+    doc.update_object(content, "<<>>")
+    doc.update_stream(content, f"/Span <</ActualText (phone-number 5551234 extension)>> BDC BT /{font} 12 Tf "
+                               f"50 300 Td (phone-num ber 5551234 exten sion) Tj ET EMC".encode())
+    kind, value = doc.xref_get_key(page.xref, "Contents")
+    doc.xref_set_key(page.xref, "Contents", f"[{value.strip('[]')} {content} 0 R]")
+    doc.save(str(tmp_path / "hyphen.pdf"))
+    doc.close()
+    start = 50 + pymupdf.get_text_length("phone-num ber ", fontname="helv", fontsize=12)
+    box = pymupdf.Rect(start - 1, 88, start + pymupdf.get_text_length("5551234", fontname="helv", fontsize=12) + 1, 104)
+    res = _run(pdf.redact, tmp_path / "hyphen.pdf",
+               {"boxes": {"0": [[box.x0 / 600, box.y0 / 400, box.width / 600, box.height / 400]]}})
+    assert b"5551234" not in pymupdf.open(str(res.outputs[0])).tobytes(garbage=0, expand=255)
+
+    # A smoothed low-resolution image: the ring put back around the box must not glow with a hidden pixel.
+    outputs = {}
+    for name, secret in (("secret", True), ("clean", False)):
+        pixels = np.full((6, 8, 3), (60, 160, 60), np.uint8)
+        if secret:
+            pixels[2:4, 3:5] = (255, 0, 0)
+        buf = io.BytesIO()
+        Image.fromarray(pixels).save(buf, "PNG")
+        doc = pymupdf.open()
+        xref = doc.new_page(width=600, height=400).insert_image(pymupdf.Rect(100, 50, 500, 350), stream=buf.getvalue())
+        doc.xref_set_key(xref, "Interpolate", "true")
+        doc.save(str(tmp_path / f"{name}.pdf"))
+        doc.close()
+        box = pymupdf.Rect(248, 148, 352, 252)
+        res = _run(pdf.redact, tmp_path / f"{name}.pdf",
+                   {"boxes": {"0": [[box.x0 / 600, box.y0 / 400, box.width / 600, box.height / 400]]}})
+        outputs[name] = _pixels(pymupdf.open(str(res.outputs[0]))[0])
+    assert np.abs(outputs["secret"] - outputs["clean"]).max() < 12
+
+
+def test_redaction_partly_removed_paths(tmp_path):
+    import numpy as np
+
+    # A barcode drawn as one path: the bars above a boxed tracking number stay.
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=200)
+    shape, x = page.new_shape(), 40
+    for k in range(70):
+        width = 1 + k % 3
+        shape.draw_rect(pymupdf.Rect(x, 40, x + width, 100))
+        x += width + 1 + (k * 7) % 3
+    shape.finish(color=None, fill=(0, 0, 0))
+    shape.commit()
+    page.insert_text((130, 108), "SMITH-4471", fontsize=10)
+    doc.save(str(tmp_path / "label.pdf"))
+    doc.close()
+    res = _run(pdf.redact, tmp_path / "label.pdf", {"terms": ["SMITH-4471"]})
+    bars = pymupdf.Rect(30, 30, 340, 90)  # above the box
+    before = pymupdf.open(str(tmp_path / "label.pdf"))[0].get_pixmap(dpi=144, clip=bars)
+    after = pymupdf.open(str(res.outputs[0]))[0].get_pixmap(dpi=144, clip=bars)
+    a = np.frombuffer(before.samples, np.uint8).astype(int)
+    b = np.frombuffer(after.samples, np.uint8).astype(int)
+    assert (np.abs(a - b) > 100).mean() < 0.02  # only anti-aliasing differs

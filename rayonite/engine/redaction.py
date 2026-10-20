@@ -17,7 +17,8 @@ from rayonite.engine.base import Context, Result
 from rayonite.i18n import _
 
 PATCH_DPI = 150
-PATCH_MAX_PIXELS = 8_000_000  # caps the memory of the two renders on poster-size pages
+PATCH_TILE_PIXELS = 8_000_000  # renders are made in strips of at most this many pixels
+PATCH_MAX_PIXELS = 80_000_000  # beyond this (posters, plot rolls) the resolution is lowered
 
 
 def _pymupdf():
@@ -47,8 +48,8 @@ def redact(ctx: Context, src: Path, params: dict) -> Result:
             areas.append(r * page.derotation_matrix)
         if areas:
             words = page.get_text("words")
-            boxed_pages[page.xref] = {_fold(w[4]) for w in words
-                                      if any(pymupdf.Rect(w[:4]).intersects(a) for a in areas)}
+            boxed_pages[page.xref] = {token for w in words if any(pymupdf.Rect(w[:4]).intersects(a) for a in areas)
+                                      for token in re.findall(r"\w+", _fold(w[4]))}
         areas += search(page, terms)
         areas = [a for a in areas if not a.is_empty]
         count += len(areas) + _remove_extras(page, areas, terms, deleted_fields)
@@ -62,29 +63,32 @@ def redact(ctx: Context, src: Path, params: dict) -> Result:
         try:
             drawings = page.get_drawings(extended=True)
             log = page.get_bboxlog()
-            jpegs = Counter((img[2], img[3]) for img in page.get_images(full=True) if img[8] == "DCTDecode")
+            jpegs = {img[0] for img in page.get_images(full=True) if img[8] == "DCTDecode"}
+            placed_before = page.get_image_info(xrefs=True)
             for r in areas:
                 page.add_redact_annot(r, fill=(0, 0, 0))
             page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_PIXELS,
                                   graphics=pymupdf.PDF_REDACT_LINE_ART_REMOVE_IF_TOUCHED)
+            page = doc.reload_page(page)  # the Page caches its image list, now out of date
             removed = _removed_paint(log, page.get_bboxlog())
-            removed -= _redraw_line_art(page, areas, drawings, log)
+            done, missing = _redraw_line_art(page, areas, drawings, log)
             region = pymupdf.Rect()
-            for j in removed:
+            for j in removed - done:
                 region |= pymupdf.Rect(log[j][1])
-            # MuPDF blanks whole image pixels: around a box over a low-resolution image, a ring of them.
-            ring = 0.0
+            for r in missing:  # paths MuPDF only partly removed (a barcode, a grid drawn as one path)
+                region |= r
+            # MuPDF blanks whole image pixels: around a box over a low-resolution image, a band of them.
             for info in page.get_image_info():
                 placed = pymupdf.Rect(info["bbox"])
-                if info["width"] and info["height"] and any(placed.intersects(a) for a in areas):
-                    ring = max(ring, placed.width / info["width"], placed.height / info["height"])
-            if ring:
-                ring = min(ring, 72) + 2
+                if not info["width"] or not info["height"]:
+                    continue
+                ring = max(placed.width / info["width"], placed.height / info["height"]) + 2
                 for a in areas:
-                    region |= a + (-ring, -ring, ring, ring)
+                    if placed.intersects(a):
+                        region |= (a + (-ring, -ring, ring, ring)) & placed
             if not region.is_empty:
                 _patch_visible(page, areas, original, (region + (-2, -2, 2, 2)) & page.rect)
-            _recompress_scans(page, jpegs)
+            _recompress_scans(page, jpegs, placed_before)
         finally:
             original.close()
             page.set_rotation(rotation)
@@ -278,7 +282,11 @@ def scrub_text_keys(data: bytes, terms: list[str], hidden_words: set[str] = froz
             text = _decode_pdf_string(data[start:end])
         except ValueError:
             continue
-        covered = m.group(1) == b"ActualText" and not hidden_words.isdisjoint(re.findall(r"\w+", _fold(text)))
+        folded = _fold(text)
+        tokens = set(re.findall(r"\w+", folded))
+        # Substrings: the replacement text and the glyphs may split words differently (hyphens, ligatures).
+        covered = m.group(1) == b"ActualText" and any(w in folded if len(w) > 1 else w in tokens
+                                                       for w in hidden_words)
         if covered or mentions(text, terms):
             out += data[pos:m.start()]
             pos = end
@@ -508,11 +516,12 @@ def _clip_segment(a, b, offset: float, clip):
     return point(new_start), point(new_end), offset + abs(new_start - start)
 
 
-def _redraw_line_art(page, areas: list, drawings: list[dict], log: list) -> set[int]:
+def _redraw_line_art(page, areas: list, drawings: list[dict], log: list) -> tuple[set[int], list]:
     """Redraw the parts outside the boxes of the plain shapes apply_redactions() removed. Shapes that
     nothing painted earlier overlaps (page, slide, cell backgrounds) go back underneath everything, shapes
     nothing was painted over go on top, lines on top minus whatever was painted over them; the boxes are
-    then painted again. Returns the sequence numbers of the shapes whose visible part is fully back."""
+    then painted again. Returns the sequence numbers of the shapes whose visible part is fully back, and
+    the bounds of the removed shapes whose visible part is not."""
     pymupdf = _pymupdf()
     shapes, stack = [], []
     done: set[int] = set()
@@ -524,11 +533,13 @@ def _redraw_line_art(page, areas: list, drawings: list[dict], log: list) -> set[
         shapes.append(d)
     remaining = Counter(_sig(d) for d in page.get_drawings(extended=True) if d["type"] not in ("clip", "group"))
     painting = [(kind.startswith(("fill-", "stroke-")), pymupdf.Rect(r)) for kind, r in log]
-    under, over, moved = [], [], set()
+    under, over, moved, missing = [], [], set(), []
     for d in shapes:
         if remaining[_sig(d)]:
             remaining[_sig(d)] -= 1
             continue
+        stroke_half = max((d.get("width") or 0) / 2, 0.5) if "s" in d["type"] else 0
+        missing.append((d["seqno"], pymupdf.Rect(d["rect"]) + (-stroke_half, -stroke_half, stroke_half, stroke_half)))
         if d.get("fill_opacity") == 0 and d.get("stroke_opacity") == 0:
             continue
         clip = _clip_region(d["clips"])
@@ -564,7 +575,7 @@ def _redraw_line_art(page, areas: list, drawings: list[dict], log: list) -> set[
     if over:
         for a in areas:
             page.draw_rect(a, color=None, fill=(0, 0, 0), width=0)
-    return done
+    return done, [r for seq, r in missing if seq not in done]
 
 
 def _removed_paint(before: list, after: list) -> set[int]:
@@ -582,15 +593,18 @@ def _removed_paint(before: list, after: list) -> set[int]:
     return removed
 
 
-def _recompress_scans(page, jpegs: Counter) -> None:
-    """MuPDF stores the images it blanked as lossless Flate (under a new name): a JPEG scan grows several
-    times. Store the images of the size of a former JPEG as JPEG again."""
+def _recompress_scans(page, jpegs: set[int], placed_before: list[dict]) -> None:
+    """MuPDF stores the images it blanked as new lossless Flate images: a JPEG scan grows several times.
+    Store as JPEG again the new images placed where a JPEG was."""
     pymupdf = _pymupdf()
     doc = page.parent
-    for xref, smask, width, height, bpc, _cs, _alt, _name, filt, *_rest in page.get_images(full=True):
-        if not jpegs[(width, height)] or filt == "DCTDecode" or smask or bpc != 8:
+    old = {info["xref"] for info in placed_before}
+    jpeg_places = {tuple(round(v, 1) for v in info["bbox"]) for info in placed_before if info["xref"] in jpegs}
+    for xref, smask, _w, _h, bpc, _cs, _alt, _name, filt, *_rest in page.get_images(full=True):
+        if xref in old or filt == "DCTDecode" or smask or bpc != 8:
             continue
-        jpegs[(width, height)] -= 1
+        if not any(tuple(round(v, 1) for v in r) in jpeg_places for r in page.get_image_rects(xref)):
+            continue
         try:
             pix = pymupdf.Pixmap(doc, xref)
             if pix.alpha or pix.n not in (1, 3):
@@ -634,15 +648,24 @@ def _draw_parts(page, d: dict, parts: list[tuple], overlay: bool) -> None:
         shape.commit(overlay=overlay)
 
 
-def _text_free_pixels(doc, zoom: float, clip):
-    import numpy as np
-
+def _text_free(doc):
+    """The single page of doc, unrotated, without its text, and without image smoothing (an interpolated
+    image would bleed the colour of hidden pixels into the visible ones next to a box)."""
     pymupdf = _pymupdf()
     page = doc[0]
     page.set_rotation(0)
     page.add_redact_annot(page.rect, fill=False)
     page.apply_redactions(images=pymupdf.PDF_REDACT_IMAGE_NONE, graphics=pymupdf.PDF_REDACT_LINE_ART_NONE,
                           text=pymupdf.PDF_REDACT_TEXT_REMOVE)
+    for img in page.get_images(full=True):
+        doc.xref_set_key(img[0], "Interpolate", "false")
+    return page
+
+
+def _render(page, zoom: float, clip):
+    import numpy as np
+
+    pymupdf = _pymupdf()
     pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), clip=clip, annots=False, alpha=False)
     pixels = np.frombuffer(pix.samples, dtype=np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3]
     return pixels, (pix.x, pix.y)
@@ -652,8 +675,6 @@ def _patch_visible(page, areas: list, original, region) -> None:
     """Whatever else the boxes removed (gradient or patterned fills, curves, clipped shapes) within region:
     put back a picture of what the original page showed there, without its text. The picture is black in
     and around the boxes, so nothing hidden is stored."""
-    import numpy as np
-
     pymupdf = _pymupdf()
     if region.is_empty:
         return
@@ -663,10 +684,24 @@ def _patch_visible(page, areas: list, original, region) -> None:
         zoom *= (PATCH_MAX_PIXELS / pixels) ** 0.5
     current = _page_copy(page.parent, page.number)
     try:
-        before, origin = _text_free_pixels(original, zoom, region)
-        after, _origin = _text_free_pixels(current, zoom, region)
+        before, after = _text_free(original), _text_free(current)
+        # Horizontal strips keep each render small whatever the page size.
+        strip = max(1.0, PATCH_TILE_PIXELS / (region.width * zoom * zoom))
+        y = region.y0
+        while y < region.y1:
+            band = pymupdf.Rect(region.x0, y, region.x1, min(region.y1, y + strip))
+            _patch_band(page, areas, before, after, band, zoom)
+            y = band.y1
     finally:
         current.close()
+
+
+def _patch_band(page, areas: list, original_page, current_page, region, zoom: float) -> None:
+    import numpy as np
+
+    pymupdf = _pymupdf()
+    before, origin = _render(original_page, zoom, region)
+    after, _origin = _render(current_page, zoom, region)
     if before.shape != after.shape:
         return
     diff = np.abs(before.astype(np.int16) - after.astype(np.int16)).max(axis=2)
