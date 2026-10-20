@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import threading
 import time
 import traceback
 from pathlib import Path
@@ -35,6 +36,8 @@ class Job:
         self.started = time.monotonic()
         self._last_emit = 0.0
         self.ctx = Context(progress=self._on_progress)
+        self._lock = threading.Lock()
+        self._started = False
 
     def _on_progress(self, fraction: float, _text: str | None) -> None:
         self.progress = fraction
@@ -44,8 +47,24 @@ class Job:
             self.manager.progressed.emit(self, fraction)
 
     def cancel(self) -> None:
-        if self.state == "running":
-            self.ctx.cancel()
+        if self.state != "running":
+            return
+        self.ctx.cancel()
+        with self._lock:
+            queued = not self._started
+            self._started = True
+        if queued:
+            # Still waiting for a pool thread: end it now; its runner will skip it.
+            self.state = "cancelled"
+            self.manager.ended.emit(self)
+
+    def claim(self) -> bool:
+        """Called by the runner: False when the job was cancelled before it could start."""
+        with self._lock:
+            if self._started:
+                return False
+            self._started = True
+            return True
 
     @property
     def title(self) -> str:
@@ -72,6 +91,8 @@ class _Runner(QRunnable):
 
     def run(self) -> None:
         job = self.job
+        if not job.claim():
+            return
         QThread.currentThread().setPriority(QThread.Priority.LowPriority)
         try:
             result = registry.run_operation(job.ctx, job.op, job.files, job.params)
@@ -95,7 +116,10 @@ class _Runner(QRunnable):
         finally:
             job.ctx.finish()
         # Emitted from the worker thread; receivers live in the GUI thread (queued).
-        job.manager.ended.emit(job)
+        try:
+            job.manager.ended.emit(job)
+        except RuntimeError:
+            pass  # the manager is gone: the app is quitting
 
 
 class JobManager(QObject):

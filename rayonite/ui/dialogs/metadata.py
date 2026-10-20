@@ -104,6 +104,8 @@ class MetadataDialog(ToolDialog):
         self.set_footer(left, [self.primary])
 
     def _submit(self, key: str, verb: str, done: str, run) -> None:
+        if self._closing:
+            return
         op = registry.custom_op(key, _("Metadata"), verb, done, run)
         if self.controller is not None:
             self.controller.jobs.submit(op, self.files, {})

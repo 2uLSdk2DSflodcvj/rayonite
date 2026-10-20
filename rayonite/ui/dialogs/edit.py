@@ -140,7 +140,7 @@ class EditDialog(ToolDialog):
         self.filter = "none"
         self.latest = Latest()
         self.canvas = CompareCanvas(self.preview)
-        self.canvas.setMinimumHeight(300)
+        self.canvas.setMinimumHeight(240)
         self.body_layout.addWidget(self.canvas, 1)
 
         thumb_src = self.pil_preview.copy()

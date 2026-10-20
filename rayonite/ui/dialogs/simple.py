@@ -88,7 +88,11 @@ class ResizeDialog(ToolDialog):
                 self.src_size = images.load(files[0]).size
             else:
                 with Image.open(files[0]) as im:
-                    self.src_size = im.size
+                    w, h = im.size
+                    # The engine resizes the upright image: swap for EXIF orientations that turn it 90°.
+                    if im.getexif().get(0x0112, 1) in (5, 6, 7, 8):
+                        w, h = h, w
+                    self.src_size = (w, h)
             self.mode = Segmented([("percent", _("Percent")), ("long_side", _("Longest side")),
                                    ("exact", _("Exact size"))], "percent")
             self.mode.changed.connect(self._mode_changed)
@@ -105,9 +109,10 @@ class ResizeDialog(ToolDialog):
                 self.body_layout.addWidget(w)
             for w in (self.percent, self.long_side):
                 w.changed.connect(self._update)
+            self._edited = "w"
             self.w_field.textEdited.connect(lambda _t: self._sync("w"))
             self.h_field.textEdited.connect(lambda _t: self._sync("h"))
-            self.keep.toggled.connect(lambda _v: self._update())
+            self.keep.toggled.connect(lambda _v: self._sync(self._edited))
             self._mode_changed("percent")
         self.body_layout.addWidget(self.result)
         self.body_layout.addStretch(1)
@@ -121,6 +126,7 @@ class ResizeDialog(ToolDialog):
         self._update()
 
     def _sync(self, changed: str) -> None:
+        self._edited = changed
         if not self.keep.isChecked():
             self._update()
             return
@@ -157,7 +163,8 @@ class ResizeDialog(ToolDialog):
             w, h = int(self.w_field.text()), int(self.h_field.text())
         except ValueError:
             w, h = self.src_size
-        return {"mode": "exact", "width": w, "height": h, "keep_aspect": False}
+        # One file: the fields already hold its ratio, and fitting the rounded box could lose a pixel.
+        return {"mode": "exact", "width": w, "height": h, "keep_aspect": self.keep.isChecked() and len(self.files) > 1}
 
 
 # ---------------------------------------------------------------------------

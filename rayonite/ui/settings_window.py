@@ -471,8 +471,9 @@ class SettingsWindow(GlassWindow):
             what = _("Adds Rayonite to “Open with”, plus actions for Nautilus, Nemo, Caja and Dolphin.")
         tool_rows = []
         for name, path, purpose in integration.tool_status():
-            status = label(_("Found") if path else _("Not installed"), 12, 650)
-            status.setStyleSheet(f"color: {theme().success if path else theme().text_dim};")
+            status = label(_("Found") if path else _("Not installed"), 12, 650, dim=not path)
+            if path:
+                status.setStyleSheet(f"color: {theme().success};")
             status.setToolTip(path or "")
             tool_rows.append(setting_row(name, purpose, status))
         ffmpeg_path = QLineEdit(self.s.get("ffmpeg_path") or "")

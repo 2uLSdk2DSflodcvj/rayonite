@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 from pathlib import Path
 
-from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
 from PySide6.QtGui import QColor, QImage, QPainter, QPen
 from PySide6.QtWidgets import QScrollArea, QWidget
 
@@ -20,6 +21,7 @@ from rayonite.ui.workers import run_async
 
 TILE_W, TILE_H, GAP, PAD = 132, 176, 18, 16
 THUMB_H = 150
+THUMB_W = 220
 
 
 class Tile:
@@ -253,8 +255,11 @@ class PageGrid(QWidget):
         if self.drag_tile:
             tiles.append(self.drag_tile)
         number = {id(t): i + 1 for i, t in enumerate(self.live())}
+        # Only tiles near the exposed area: a long PDF has hundreds (the margin covers a page mid-rotation).
+        area = QRectF(event.rect()).adjusted(-TILE_W / 2, -TILE_H / 2, TILE_W / 2, TILE_H / 2)
         for tile in tiles:
-            self._paint_tile(p, tile, number.get(id(tile), 0))
+            if area.intersects(self.tile_rect(tile)):
+                self._paint_tile(p, tile, number.get(id(tile), 0))
 
     def _paint_tile(self, p: QPainter, tile: Tile, number: int) -> None:
         t = theme()
@@ -323,6 +328,51 @@ class PageGrid(QWidget):
         p.restore()
 
 
+class ThumbLoader:
+    """Renders page thumbnails off the GUI thread, only for the pages in view: a long PDF has hundreds, and
+    rendering them all would hold the GIL against the GUI for seconds.
+
+    Plain Python state, so a render still running after the dialog is gone can see `stop`.
+    """
+
+    def __init__(self, path: Path):
+        self.path = path
+        self.ready: deque[tuple[int, QImage]] = deque()
+        self.requested: set[int] = set()
+        self.busy = False
+        self.stop = False
+
+    def request(self, indices: list[int]) -> None:
+        todo = [i for i in indices if i not in self.requested]
+        if self.busy or not todo:
+            return
+        self.requested.update(todo)
+        self.busy = True
+        run_async(lambda: self._render(todo))
+
+    def _render(self, indices: list[int]) -> None:
+        import pymupdf
+
+        try:
+            doc = pdf.open_pdf(self.path)  # once: reopening it for every page costs more than the render
+            try:
+                for index in indices:
+                    if self.stop:
+                        break
+                    try:
+                        page = doc[index]
+                        zoom = THUMB_W / max(1.0, page.rect.width)
+                        pix = page.get_pixmap(matrix=pymupdf.Matrix(zoom, zoom), alpha=False)
+                    except Exception:
+                        continue  # a broken page keeps its placeholder
+                    self.ready.append((index, QImage(pix.samples, pix.width, pix.height, pix.stride,
+                                                     QImage.Format.Format_RGB888).copy()))
+            finally:
+                doc.close()
+        finally:
+            self.busy = False
+
+
 class OrganizeDialog(ToolDialog):
     def __init__(self, controller, op, files: list[Path]):
         super().__init__(controller, op, files, _("Organize pages"), 820, 700)
@@ -351,14 +401,30 @@ class OrganizeDialog(ToolDialog):
         self._load_thumbs()
 
     def _load_thumbs(self) -> None:
-        path = self.file
-        for tile in self.grid.tiles:
-            def done(img, tile=tile):
+        self.thumbs = ThumbLoader(self.file)
+        self.thumb_timer = QTimer(self)
+        self.thumb_timer.setInterval(60)
+        self.thumb_timer.timeout.connect(self._take_thumbs)
+        self.thumb_timer.start()
+
+    def _take_thumbs(self) -> None:
+        grid = self.grid
+        if self.thumbs.ready:
+            while self.thumbs.ready:
+                index, img = self.thumbs.ready.popleft()
+                tile = grid.tiles[index]
                 tile.thumb = img
                 tile.fade.snap(0)
                 tile.fade.set(1)
-                self.grid.anim.start()
-            run_async(lambda i=tile.index: pdf.render_page(path, i, 220), done)
+            grid.anim.start()
+        # The visible pages and a row beyond, top first.
+        near = QRectF(grid.visibleRegion().boundingRect()).adjusted(0, -TILE_H, 0, TILE_H)
+        self.thumbs.request([t.index for t in grid.live() if t.thumb is None and near.intersects(grid.tile_rect(t))])
+
+    def closeEvent(self, event) -> None:
+        self.thumbs.stop = True
+        self.thumb_timer.stop()
+        super().closeEvent(event)
 
     def refresh(self) -> None:
         live = self.grid.live()
@@ -373,7 +439,7 @@ class OrganizeDialog(ToolDialog):
 
     def _extract(self) -> None:
         sel = self.grid.selected()
-        if not sel:
+        if not sel or self._closing:
             return
         self.accepted.emit({"pages": [{"index": t.index, "rotate": t.rotate} for t in sel], "extract": True})
         self.close_animated()

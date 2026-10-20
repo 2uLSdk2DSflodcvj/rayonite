@@ -19,6 +19,7 @@ from rayonite.i18n import _
 from rayonite.ui import icons
 from rayonite.ui.anim import Animator, clamp
 from rayonite.ui.theme import color, font, theme
+from rayonite.ui.workers import run_async
 
 MARGIN = 18
 BAR = 30
@@ -48,8 +49,16 @@ class FloatWindow(QWidget):
         self._press: QPoint | None = None
         self._press_global: QPoint | None = None
         self._mode = ""
+        self._size_text = ""
+        if self.image.isNull():
+            # Folders can be huge: measure them once, off the GUI thread, not on every paint.
+            run_async(lambda: filetypes.total_size(files), self._sized)
         self._apply_size()
         FloatWindow.instances.append(self)
+
+    def _sized(self, total: int) -> None:
+        self._size_text = filetypes.human_size(total)
+        self.update()
 
     @staticmethod
     def _load(path: Path) -> QImage:
@@ -248,7 +257,7 @@ class FloatWindow(QWidget):
             p.setPen(color(t.text_dim))
             p.setFont(font(11.5, 550))
             p.drawText(QRectF(x, r.center().y() + 1, width, 18), Qt.AlignmentFlag.AlignVCenter,
-                       filetypes.human_size(filetypes.total_size(self.files)) + " · " + _("drag me"))
+                       (self._size_text + " · " if self._size_text else "") + _("drag me"))
         h = clamp(self.hover.value)
         if h > 0.01:
             p.setOpacity(a * h)

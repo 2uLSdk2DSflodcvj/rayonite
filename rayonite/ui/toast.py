@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import math
+import sys
 
 from PySide6.QtCore import QPointF, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import QColor, QCursor, QFontMetricsF, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import (QColor, QCursor, QFontMetricsF, QGuiApplication, QLinearGradient, QPainter, QPainterPath,
+                           QPen, QRegion)
 from PySide6.QtWidgets import QApplication, QWidget
 
 from rayonite import filetypes
@@ -86,6 +88,7 @@ class ToastHost(QWidget):
         self.anim.frame.connect(self._frame)
         self.cards: list[Card] = []
         self.hovered: Card | None = None
+        self._any_running = lambda: any(c.state == "running" for c in self.cards)
         self._clock = QTimer(self)
         self._clock.setInterval(250)
         self._clock.timeout.connect(self._age)
@@ -129,6 +132,7 @@ class ToastHost(QWidget):
         self.cards.append(card)
         self._place_window()
         self._restack()
+        self._update_mask()
         card.enter.set(1.0)
         self.show()
         self.raise_()
@@ -200,9 +204,19 @@ class ToastHost(QWidget):
             self.hide()
             self._clock.stop()
             return
-        if any(c.state == "running" for c in self.cards):
-            self.anim.keep_alive(lambda: any(c.state == "running" for c in self.cards))
+        if self._any_running():
+            self.anim.keep_alive(self._any_running)
+        self._update_mask()
         self.update()
+
+    def _update_mask(self) -> None:
+        # On X11 even fully transparent pixels take clicks: limit input to the card stack. Windows already
+        # lets clicks through transparent pixels, and a window region there would only cost repaints.
+        if sys.platform == "win32":
+            return
+        top = min((c.y.value for c in self.cards), default=self.height())
+        top = max(0, int(top) - 12)  # room for the hover lift and the shadow
+        self.setMask(QRegion(0, top, self.width(), self.height() - top))
 
     def card_rect(self, card: Card) -> QRectF:
         slide = (1 - card.enter.value) * 60

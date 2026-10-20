@@ -127,7 +127,7 @@ class CompressDialog(ToolDialog):
         params = self.params()
         src = self.file
         self.meter.set_sizes(src.stat().st_size, None)
-        self.latest.run(lambda: len(images.compress_bytes(src, params)[0]),
+        self.latest.run(lambda: images.estimate_size(src, params),
                         lambda size: self.meter.set_sizes(src.stat().st_size, size))
 
     # -- video / audio / pdf -------------------------------------------------------

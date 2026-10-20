@@ -6,7 +6,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QImage, QPainter, QPainterPath
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import QApplication, QLineEdit, QPlainTextEdit, QWidget
 
 from rayonite import filetypes
 from rayonite.engine.base import EngineError
@@ -47,6 +47,8 @@ class ToolDialog(GlassWindow):
         return self.primary
 
     def on_accept(self) -> None:
+        if self._closing:
+            return
         params = self.params()
         if params is None:
             return
@@ -59,7 +61,7 @@ class ToolDialog(GlassWindow):
     def keyPressEvent(self, event) -> None:
         if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and self.primary is not None:
             focus = QApplication.focusWidget()
-            if focus is None or focus.metaObject().className() not in ("QLineEdit", "QPlainTextEdit"):
+            if not isinstance(focus, (QLineEdit, QPlainTextEdit)):
                 self.on_accept()
                 return
         super().keyPressEvent(event)

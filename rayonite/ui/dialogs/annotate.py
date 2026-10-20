@@ -108,14 +108,14 @@ class AnnotCanvas(ImageCanvas):
         self._finish_text()
         tool = self.dialog.tool
         pt = self._norm(event.position())
-        style = {"color": self.dialog.color, "width": WIDTHS[self.dialog.width]}
+        style = {"color": self.dialog.color, "width": WIDTHS[self.dialog.stroke]}
         if tool == "text":
             self._start_text(event.position(), pt)
             return
         if tool == "step":
             number = 1 + sum(1 for s in self.shapes if s["type"] == "step")
             self._commit({"type": "step", "points": [pt], "number": number, "color": self.dialog.color,
-                          "size": 14 + WIDTHS[self.dialog.width] * 2})
+                          "size": 14 + WIDTHS[self.dialog.stroke] * 2})
             return
         if tool in RECT_TOOLS:
             self.current = {"type": tool, "rect": [pt[0], pt[1], 0, 0], "origin": pt, **style}
@@ -154,7 +154,7 @@ class AnnotCanvas(ImageCanvas):
         self._commit(shape)
 
     def _start_text(self, pos: QPointF, pt: list[float]) -> None:
-        size = 22 + WIDTHS[self.dialog.width] * 3
+        size = 22 + WIDTHS[self.dialog.stroke] * 3
         r = self.image_rect()
         px = max(10.0, size * max(r.width(), r.height()) / 1000)
         editor = QLineEdit(self)
@@ -226,7 +226,7 @@ class AnnotateDialog(ToolDialog):
         tools = REDACT_TOOLS if self.redact_mode else ANNOTATE_TOOLS
         self.tool = tools[0][0]
         self.color = COLORS[0]
-        self.width = "m"
+        self.stroke = "m"
         bar = QWidget()
         bar_layout = QHBoxLayout(bar)
         bar_layout.setContentsMargins(0, 0, 0, 0)
@@ -247,7 +247,7 @@ class AnnotateDialog(ToolDialog):
                 self.color_dots.append(dot)
             bar_layout.addSpacing(8)
             self.width_control = Segmented([("s", "S"), ("m", "M"), ("l", "L")], "m", compact=True)
-            self.width_control.changed.connect(lambda v: setattr(self, "width", v))
+            self.width_control.changed.connect(lambda v: setattr(self, "stroke", v))
             bar_layout.addWidget(self.width_control)
         bar_layout.addStretch(1)
         self.undo_btn = IconButton("undo", 34, tooltip=_("Undo") + " (Ctrl+Z)")

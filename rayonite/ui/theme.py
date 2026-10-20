@@ -178,4 +178,5 @@ def stylesheet() -> str:
     QTableWidget {{ background: transparent; border: none; gridline-color: rgba(0,0,0,0.06); font-size: 12px; }}
     QHeaderView::section {{ background: transparent; border: none; font-weight: 600; padding: 4px; }}
     QLabel {{ background: transparent; }}
+    QLabel[dim="true"] {{ color: {t.text_dim}; }}
     """

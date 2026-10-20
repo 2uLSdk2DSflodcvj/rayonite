@@ -75,8 +75,12 @@ class Latest:
         self.generation += 1
         gen = self.generation
 
+        def work(gen=gen):
+            # A newer request superseded this one before a thread was free: skip the work.
+            return fn() if gen == self.generation else None
+
         def deliver(value, gen=gen):
             if gen == self.generation:
                 callback(value)
 
-        run_async(fn, deliver)
+        run_async(work, deliver)

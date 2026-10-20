@@ -5,21 +5,50 @@ from __future__ import annotations
 import math
 from typing import Any, Callable, Iterable
 
-from PySide6.QtCore import QPoint, QPointF, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QCursor, QFontMetricsF, QGuiApplication, QImage, QIntValidator,
                            QLinearGradient, QPainter, QPainterPath, QPen)
-from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QAbstractButton, QHBoxLayout, QLabel, QLineEdit, QScrollArea, QSizePolicy, QVBoxLayout,
+                               QWidget)
 
 from rayonite.ui import icons
 from rayonite.ui.anim import Animator, clamp
 from rayonite.ui.theme import color, font, mix, paint_window_background, theme
 
 SHADOW = 26
+QWIDGETSIZE_MAX = 16777215
 
 
 # ---------------------------------------------------------------------------
 # Glass window
 # ---------------------------------------------------------------------------
+
+class BodyScroll(QScrollArea):
+    """Holds a window's body. It only scrolls when the screen is too short for the whole window."""
+
+    def __init__(self, body: QWidget):
+        super().__init__()
+        self.max_height = QWIDGETSIZE_MAX
+        self.setWidgetResizable(True)
+        self.setFrameShape(QScrollArea.Shape.NoFrame)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setWidget(body)
+
+    def minimumSizeHint(self) -> QSize:
+        hint = self.widget().minimumSizeHint()
+        return QSize(hint.width() + self.verticalScrollBar().sizeHint().width(), min(hint.height(), self.max_height))
+
+    def event(self, event) -> bool:
+        # The body's layout changed (forwarded from the viewport): let the window grow with it.
+        if event.type() == QEvent.Type.LayoutRequest:
+            self.updateGeometry()
+        return super().event(event)
+
+    def keyPressEvent(self, event) -> None:
+        # Arrows and page keys belong to the window's own shortcuts (e.g. frame stepping in the cutter).
+        event.ignore()
+
 
 class GlassWindow(QWidget):
     closed = Signal()
@@ -70,7 +99,8 @@ class GlassWindow(QWidget):
         self.body_layout = QVBoxLayout(self.body)
         self.body_layout.setContentsMargins(22, 6, 22, 14)
         self.body_layout.setSpacing(12)
-        outer.addWidget(self.body, 1)
+        self.body_scroll = BodyScroll(self.body)
+        outer.addWidget(self.body_scroll, 1)
         self.footer = QWidget(self)
         self.footer_layout = QHBoxLayout(self.footer)
         self.footer_layout.setContentsMargins(22, 12, 22, 18)
@@ -94,6 +124,7 @@ class GlassWindow(QWidget):
     def show_animated(self, near: QPoint | None = None) -> None:
         screen = QGuiApplication.screenAt(near or QCursor.pos()) or QGuiApplication.primaryScreen()
         area = screen.availableGeometry()
+        self._fit(area)
         if near is None:
             x = area.center().x() - self.width() // 2
             y = area.center().y() - self.height() // 2
@@ -102,15 +133,30 @@ class GlassWindow(QWidget):
             y = near.y() - self.height() // 2
         x = max(area.left() - SHADOW, min(x, area.right() - self.width() + SHADOW))
         y = max(area.top() - SHADOW, min(y, area.bottom() - self.height() + SHADOW))
-        self._anchor = QPoint(x, y)
         self.move(x, y + 14)
         self.setWindowOpacity(0.0)
         self.show()
+        # Set after show(): its pending move event resets the anchor to the start position.
+        self._anchor = QPoint(x, y)
         self.raise_()
         self.activateWindow()
         self.appear.snap(0.0)
         self.appear.set(1.0)
         self.anim.start()
+
+    def _fit(self, area: QRect) -> None:
+        """Stay within the screen: on a short one the body scrolls, so the footer stays reachable."""
+        scroll = self.body_scroll
+        scroll.max_height = QWIDGETSIZE_MAX
+        scroll.updateGeometry()
+        need = self.layout().totalMinimumSize().height()
+        limit = area.height() + 2 * SHADOW
+        height = min(max(self.height(), need), limit)
+        # Content that grows later may enlarge the window up to the screen height, then it scrolls.
+        scroll.max_height = max(0, self.body.minimumSizeHint().height() + limit - need)
+        scroll.updateGeometry()
+        self.layout().activate()
+        self.resize(min(self.width(), area.width() + 2 * SHADOW), height)
 
     def close_animated(self) -> None:
         if self._closing:
@@ -180,6 +226,14 @@ class GlassWindow(QWidget):
     def resizeEvent(self, event) -> None:
         self._shadow = None
         super().resizeEvent(event)
+        if self.isVisible() and not self._closing and event.size().height() > event.oldSize().height():
+            # Content grew after showing: keep the bottom, and so the footer, on screen.
+            area = self.screen().availableGeometry()
+            y = max(area.top() - SHADOW, min(self._anchor.y(), area.bottom() - self.height() + SHADOW))
+            if y != self._anchor.y():
+                self._anchor = QPoint(self._anchor.x(), y)
+                if not self.anim._timer.isActive():
+                    self.move(self._anchor)
 
 
 # ---------------------------------------------------------------------------
@@ -703,7 +757,7 @@ def label(text: str, size: float = 13, weight: int = 550, dim: bool = False, wra
     lbl = QLabel(text)
     lbl.setFont(font(size, weight))
     if dim:
-        lbl.setStyleSheet(f"color: {theme().text_dim};")
+        lbl.setProperty("dim", True)  # colored by the app stylesheet, so theme changes apply
     lbl.setWordWrap(wrap)
     return lbl
 

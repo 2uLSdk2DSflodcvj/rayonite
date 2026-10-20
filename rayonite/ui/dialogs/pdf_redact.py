@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import OrderedDict
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -16,6 +17,8 @@ from rayonite.ui.theme import color, font, theme
 from rayonite.ui.widgets import Button, IconButton, label, row
 from rayonite.ui.workers import run_async
 
+CACHED_PAGES = 5  # full-size page renders kept around (about 5 MB each)
+
 
 class RedactCanvas(ImageCanvas):
     def __init__(self, dialog: "PdfRedactDialog"):
@@ -26,7 +29,7 @@ class RedactCanvas(ImageCanvas):
         self.hover_box = -1
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.CrossCursor)
-        self.setMinimumSize(520, 520)
+        self.setMinimumSize(520, 400)
 
     def boxes(self) -> list[list[float]]:
         return self.dialog.boxes.setdefault(self.dialog.page, [])
@@ -122,7 +125,7 @@ class PdfRedactDialog(ToolDialog):
         self.boxes: dict[int, list[list[float]]] = {}
         self.terms: list[str] = []
         self.matches: dict[int, list[list[float]]] = {}
-        self.cache: dict[int, QImage] = {}
+        self.cache: OrderedDict[int, QImage] = OrderedDict()
         self.search = QLineEdit()
         self.search.setPlaceholderText(_("Redact every occurrence of… (name, email, number)"))
         self.search.returnPressed.connect(self._add_term)
@@ -155,6 +158,7 @@ class PdfRedactDialog(ToolDialog):
         self.prev_btn.setEnabled(index > 0)
         self.next_btn.setEnabled(index < self.count - 1)
         if index in self.cache:
+            self.cache.move_to_end(index)
             self.canvas.set_image(self.cache[index])
         else:
             self.canvas.set_image(QImage())
@@ -162,6 +166,8 @@ class PdfRedactDialog(ToolDialog):
 
             def done(img, i=index):
                 self.cache[i] = img
+                while len(self.cache) > CACHED_PAGES:
+                    self.cache.popitem(last=False)
                 if self.page == i:
                     self.canvas.set_image(img)
             run_async(lambda: pdf.render_page(path, index, 1100), done)
