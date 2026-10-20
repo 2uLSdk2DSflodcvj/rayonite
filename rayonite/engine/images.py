@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import io
+import itertools
+import re
 import shutil
 import struct
+import zlib
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from rayonite import filetypes
@@ -15,6 +19,7 @@ from rayonite.i18n import _
 TARGETS = ["jpg", "png", "webp", "heic", "avif", "pdf", "tiff", "bmp", "gif", "ico", "docx"]
 ANIMATED_TARGETS = {"gif", "webp"}
 VIDEO_TARGETS_FOR_GIF = ["mp4", "webm"]
+ESTIMATE_FRAMES = 8
 
 _plugins_ready = False
 
@@ -23,6 +28,10 @@ def ensure_plugins() -> None:
     global _plugins_ready
     if _plugins_ready:
         return
+    from PIL import Image
+
+    # Large panoramas and scans are normal here; still refuse anything over a gigapixel.
+    Image.MAX_IMAGE_PIXELS = 500_000_000
     try:
         import pillow_heif
 
@@ -118,6 +127,14 @@ def _to_8bit(im):
     if im.mode in ("I;16", "I;16B", "I;16L", "I"):
         return im.point(lambda v: v * (1 / 256)).convert("L")
     if im.mode == "F":
+        lo, hi = im.getextrema()
+        if 0 <= lo and hi <= 1.5:
+            # Normalised data; convert() clips the overshoot left by resampling or sharpening.
+            im = im.point(lambda v: v * 255)
+        elif (lo < 0 or hi < 16 or hi > 255) and hi > lo:
+            # HDR or measurements: stretch to the full range. Only 0..255 data is taken as is.
+            scale = 255 / (hi - lo)
+            im = im.point(lambda v: v * scale - lo * scale)
         return im.convert("L")
     return im
 
@@ -144,14 +161,75 @@ def metadata_kwargs(im, keep: bool | None = None) -> dict:
             exif = im.getexif()
             if exif:
                 exif.pop(0x0112, None)  # orientation already applied
-                kwargs["exif"] = exif.tobytes()
+                kwargs["exif"] = _keep_text(exif).tobytes()
         except Exception:
             pass
     return kwargs
 
 
+def _keep_text(exif):
+    """Pillow reads EXIF text as Latin-1 and writes it back as ASCII: restore the stored bytes (often UTF-8)."""
+    for tag, value in list(exif.items()):
+        if isinstance(value, str) and not value.isascii():
+            exif[tag] = value.encode("latin-1", "replace")
+    return exif
+
+
+def _fit_profile(meta: dict, out) -> dict:
+    """Drop an ICC profile whose colour space no longer matches the pixels (a CMYK profile on RGB output)."""
+    icc = meta.get("icc_profile")
+    space = b"CMYK" if out.mode == "CMYK" else b"GRAY" if out.mode in ("1", "L", "LA", "I;16", "I;16B") else b"RGB "
+    if icc and icc[16:20] != space:
+        return {**meta, "icc_profile": None}  # not left out: most writers fall back to im.info
+    return meta
+
+
+def _tiff_ready(im):
+    out = _to_8bit(im)
+    # TIFF palettes cannot carry transparency.
+    if out.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "CMYK") or (out.mode == "P" and has_alpha(out)):
+        out = out.convert("RGBA" if has_alpha(out) else "RGB")
+    return out
+
+
+def _tiff_meta(meta: dict, out) -> dict:
+    meta = _fit_profile(meta, out)
+    if "exif" in meta:
+        from PIL import Image
+
+        # libtiff cannot write the Exif/GPS/Interop sub-IFDs and fails the whole save on them.
+        exif = Image.Exif()
+        exif.load(meta["exif"])
+        for tag in (0x8769, 0x8825, 0xA005):
+            exif.pop(tag, None)
+        meta = {**meta, "exif": _keep_text(exif)}  # not bytes, which Pillow would decode again
+    return meta
+
+
+def _gif_palette(im, colors: int = 256):
+    """Quantize for GIF; transparent pixels get a palette entry of their own, after the colours."""
+    from PIL import Image
+
+    im = _to_8bit(im)
+    if not has_alpha(im):
+        pal = im.convert("RGB").quantize(colors=colors, method=Image.Quantize.MEDIANCUT,
+                                         dither=Image.Dither.FLOYDSTEINBERG)
+        pal.info = {}
+        return pal
+    rgba = im.convert("RGBA")
+    pal = rgba.convert("RGB").quantize(colors=colors - 1, method=Image.Quantize.MEDIANCUT,
+                                       dither=Image.Dither.FLOYDSTEINBERG)
+    # The palette holds only the colours found, and the transparent index must lie inside the colour table.
+    entries = pal.getpalette()
+    index = len(entries) // 3
+    pal.putpalette(entries + [0, 0, 0])
+    pal.paste(index, mask=rgba.getchannel("A").point(lambda a: 255 if a < 128 else 0))
+    pal.info = {"transparency": index}
+    return pal
+
+
 def save(im, path: Path, fmt: str, *, quality: int | None = None, keep_metadata: bool | None = None,
-         animated: bool = False, extra: dict | None = None) -> None:
+         extra: dict | None = None) -> None:
     from PIL import Image
 
     ensure_plugins()
@@ -163,58 +241,39 @@ def save(im, path: Path, fmt: str, *, quality: int | None = None, keep_metadata:
         q = quality or int(s.get("jpg_quality"))
         out = flatten(im)
         out.save(path, "JPEG", quality=q, optimize=True, progressive=True,
-                 subsampling=0 if q >= 90 else 2, **meta, **extra)
+                 subsampling=0 if q >= 90 else 2, **_fit_profile(meta, out), **extra)
     elif fmt == "png":
-        if animated:
-            im.save(path, "PNG", save_all=True, **extra)
-            return
         out = _to_8bit(im) if im.mode not in ("I;16", "I;16B") else im
         if out.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "I;16", "I;16B"):
             out = _rgb_or_rgba(out)
-        out.save(path, "PNG", compress_level=6, **meta, **extra)
+        out.save(path, "PNG", compress_level=6, **_fit_profile(meta, out), **extra)
     elif fmt == "webp":
         q = quality or int(s.get("webp_quality"))
-        if animated:
-            im.save(path, "WEBP", save_all=True, quality=q, method=4, loop=0, **extra)
-            return
-        _rgb_or_rgba(im).save(path, "WEBP", quality=q, method=4, **meta, **extra)
+        out = _rgb_or_rgba(im)
+        out.save(path, "WEBP", quality=q, method=4, **_fit_profile(meta, out), **extra)
     elif fmt in ("heic", "heif"):
         q = quality or int(s.get("heic_quality"))
         out = _rgb_or_rgba(im)
-        kwargs = {k: v for k, v in meta.items() if k in ("exif", "icc_profile")}
-        out.save(path, "HEIF", quality=q, **kwargs, **extra)
+        # pillow_heif falls back to the EXIF/XMP in im.info unless they are given explicitly.
+        out.save(path, "HEIF", quality=q, exif=meta.get("exif"), xmp=None, metadata=[],
+                 icc_profile=_fit_profile(meta, out).get("icc_profile"), **extra)
     elif fmt == "avif":
         q = quality or int(s.get("avif_quality"))
-        _rgb_or_rgba(im).save(path, "AVIF", quality=q, **meta, **extra)
+        out = _rgb_or_rgba(im)
+        out.save(path, "AVIF", quality=q, **_fit_profile(meta, out), **extra)
     elif fmt in ("tif", "tiff"):
-        out = _to_8bit(im)
-        if out.mode not in ("1", "L", "LA", "P", "RGB", "RGBA", "CMYK"):
-            out = out.convert("RGBA" if has_alpha(out) else "RGB")
-        out.save(path, "TIFF", compression="tiff_lzw", **meta, **extra)
+        out = _tiff_ready(im)
+        out.save(path, "TIFF", compression="tiff_lzw", **_tiff_meta(meta, out), **extra)
     elif fmt == "bmp":
         flatten(im).convert("RGB").save(path, "BMP")
     elif fmt == "gif":
-        if animated:
-            im.save(path, "GIF", save_all=True, loop=0, optimize=False, disposal=2, **extra)
-            return
-        out = _to_8bit(im)
-        if has_alpha(out):
-            rgba = out.convert("RGBA")
-            alpha = rgba.getchannel("A")
-            pal = rgba.convert("RGB").quantize(colors=255, method=Image.Quantize.MEDIANCUT,
-                                               dither=Image.Dither.FLOYDSTEINBERG)
-            mask = alpha.point(lambda a: 255 if a < 128 else 0)
-            pal.paste(255, mask=mask)
-            pal.save(path, "GIF", transparency=255, optimize=True)
-        else:
-            out.convert("RGB").quantize(colors=256, method=Image.Quantize.MEDIANCUT,
-                                         dither=Image.Dither.FLOYDSTEINBERG).save(path, "GIF", optimize=True)
+        _gif_palette(im).save(path, "GIF", optimize=True)
     elif fmt == "ico":
         rgba = _rgb_or_rgba(im).convert("RGBA")
         side = max(rgba.size)
         square = Image.new("RGBA", (side, side), (0, 0, 0, 0))
         square.paste(rgba, ((side - rgba.width) // 2, (side - rgba.height) // 2))
-        sizes = [(n, n) for n in (16, 24, 32, 48, 64, 128, 256) if n <= max(side, 16)]
+        sizes = [(n, n) for n in (16, 24, 32, 48, 64, 128, 256) if n <= side] or [(side, side)]
         if side > 256:
             square = square.resize((256, 256), Image.Resampling.LANCZOS)
         square.save(path, "ICO", sizes=sizes)
@@ -226,6 +285,116 @@ def encode(im, fmt: str, **kwargs) -> bytes:
     buf = io.BytesIO()
     save(im, buf, fmt, **kwargs)  # type: ignore[arg-type]
     return buf.getvalue()
+
+
+@dataclass
+class Frames:
+    """The frames of an animation or the pages of a TIFF; a single image otherwise."""
+
+    images: list
+    durations: list[int] = field(default_factory=list)
+    loop: int | None = None
+
+    def map(self, fn) -> Frames:
+        return Frames([fn(im) for im in self.images], self.durations, self.loop)
+
+
+def iter_frames(path: Path, *, animations: bool = True):
+    """Yield each page of a multi-page TIFF, and each frame of an animation, with orientation applied."""
+    from PIL import Image, ImageOps
+
+    ensure_plugins()
+    exts = ("gif", "webp", "png", "apng", "tif", "tiff") if animations else ("tif", "tiff")
+    im = None
+    if filetypes.extension(path) in exts:
+        try:
+            im = Image.open(path)
+        except Exception:
+            im = None
+    if im is None or getattr(im, "n_frames", 1) < 2:
+        if im is not None:
+            im.close()
+        yield load(path)
+        return
+    with im:
+        for index in range(im.n_frames):
+            try:
+                im.seek(index)
+                try:
+                    frame = ImageOps.exif_transpose(im)
+                except Exception:
+                    frame = im.copy()
+            except Exception as exc:
+                if index == 0:
+                    raise EngineError(_("Could not open this image.") + f"\n{exc}")
+                return  # a truncated file (a partial download): keep the frames read so far
+            yield frame
+
+
+def load_frames(path: Path, limit: int | None = None) -> Frames:
+    images = list(itertools.islice(iter_frames(path), limit))
+    return Frames(images, [int(im.info.get("duration") or 100) for im in images], images[0].info.get("loop"))
+
+
+def _write(path, data: bytes) -> None:
+    if hasattr(path, "write"):
+        path.write(data)
+    else:
+        Path(path).write_bytes(data)
+
+
+def save_frames(frames: Frames, path: Path, fmt: str, *, quality: int | None = None,
+                keep_metadata: bool | None = None, colors: int = 256) -> None:
+    """Save every frame as an animated GIF/WebP/PNG or a multi-page TIFF; other formats get the first one."""
+    fmt = fmt.lower().lstrip(".")
+    first = frames.images[0]
+    if len(frames.images) == 1 or fmt not in ("gif", "webp", "png", "tif", "tiff"):
+        if fmt == "gif":
+            _gif_palette(first, colors).save(path, "GIF", optimize=True)
+        else:
+            save(first, path, fmt, quality=quality, keep_metadata=keep_metadata)
+        return
+    meta = metadata_kwargs(first, keep_metadata)
+    loop = frames.loop
+    if fmt in ("tif", "tiff"):
+        pages = [_tiff_ready(im) for im in frames.images]
+        pages[0].save(path, "TIFF", save_all=True, append_images=pages[1:], compression="tiff_lzw",
+                      **_tiff_meta(meta, pages[0]))
+    elif fmt == "gif":
+        pal = [_gif_palette(im, colors) for im in frames.images]
+        alpha = any("transparency" in p.info for p in pal)
+        pal[0].save(path, "GIF", save_all=True, append_images=pal[1:], duration=frames.durations,
+                    disposal=2 if alpha else 1, optimize=False, **({} if loop is None else {"loop": loop}))
+    else:
+        out = [_rgb_or_rgba(im) for im in frames.images]
+        alpha = any(has_alpha(im) for im in out)
+        if any(im.mode == "RGBA" for im in out):
+            out = [im if im.mode == "RGBA" else im.convert("RGBA") for im in out]
+        if fmt == "png":
+            # A GIF without a loop count plays once.
+            out[0].save(path, "PNG", save_all=True, append_images=out[1:], duration=frames.durations,
+                        loop=1 if loop is None else loop, **_fit_profile(meta, out[0]))
+            return
+        _save_webp_animation(out[0], out[1:], path, frames.durations, loop, alpha, meta, quality)
+
+
+def _save_webp_animation(first, rest: list, path: Path, durations: list[int], loop: int | None, alpha: bool,
+                         meta: dict, quality: int | None = None) -> None:
+    """Pillow encodes every frame of `first` (an open animation or a single frame), then those of `rest`."""
+    meta = _fit_profile(meta, first)
+    if meta.get("exif", b"").startswith(b"Exif\x00\x00"):
+        meta = {**meta, "exif": meta["exif"][6:]}
+    q = quality or int(settings().get("webp_quality"))
+    buf = io.BytesIO()
+    # A GIF without a loop count plays once.
+    first.save(buf, "WEBP", save_all=True, append_images=rest, quality=q, method=4, background=(0, 0, 0, 0),
+               duration=durations, loop=1 if loop is None else loop, **meta)
+    data = bytearray(buf.getvalue())
+    if alpha and data[12:16] == b"VP8X":
+        # libwebp leaves the alpha flag unset when every changed area is opaque, and readers then
+        # paint the transparent canvas black.
+        data[20] |= 0x10
+    _write(path, bytes(data))
 
 
 # ---------------------------------------------------------------------------
@@ -267,13 +436,40 @@ def convert(ctx: Context, src: Path, target: str) -> Result:
     if target == "txt":
         return ocr(ctx, src)
     ctx.progress(0.1)
-    animated = target in ANIMATED_TARGETS and is_animated(src)
-    im = load(src, first_frame=not animated)
+    out = ctx.out(src, target)
+    if target in ANIMATED_TARGETS and is_animated(src):
+        try:
+            _convert_animation(src, out, target)
+        except OSError:
+            # A truncated file (a partial download): convert the frames that can be read.
+            save_frames(load_frames(src), out, target)
+        return Result([out])
+    im = load(src)
     ctx.check()
     ctx.progress(0.4)
-    out = ctx.out(src, target)
-    save(im, out, target, animated=animated)
+    save(im, out, target)
     return Result([out])
+
+
+def _convert_animation(src: Path, out: Path, target: str) -> None:
+    """Convert an animation one frame at a time: a long screen recording does not fit in memory."""
+    from PIL import Image, ImageSequence
+
+    ensure_plugins()
+    with Image.open(src) as im:
+        loop = im.info.get("loop")
+        durations, alpha = [], False
+        for frame in ImageSequence.Iterator(im):
+            frame.load()
+            durations.append(int(frame.info.get("duration") or 100))
+            alpha = alpha or has_alpha(_rgb_or_rgba(frame))
+        im.seek(0)
+        if target == "webp":
+            _save_webp_animation(im, [], out, durations, loop, alpha, metadata_kwargs(im))
+            return
+        pal = (_gif_palette(frame) for frame in ImageSequence.Iterator(im))
+        next(pal).save(out, "GIF", save_all=True, append_images=pal, duration=durations,
+                       disposal=2 if alpha else 1, optimize=False, **({} if loop is None else {"loop": loop}))
 
 
 def images_to_pdf(ctx: Context, sources: list[Path], out: Path) -> Path:
@@ -283,18 +479,25 @@ def images_to_pdf(ctx: Context, sources: list[Path], out: Path) -> Path:
     for i, src in enumerate(sources):
         ctx.check()
         ctx.progress(i / max(1, len(sources)))
-        ext = filetypes.extension(src)
-        im = load(src)
-        dpi = im.info.get("dpi", (0, 0))[0] or 150
-        dpi = max(72, min(600, float(dpi)))
-        width_pt = im.width * 72 / dpi
-        height_pt = im.height * 72 / dpi
-        page = doc.new_page(width=width_pt, height=height_pt)
-        if ext in ("jpg", "jpeg") and im.mode in ("RGB", "L") and not _needs_rotation(src):
-            page.insert_image(page.rect, filename=str(src))
-        else:
-            fmt = "png" if has_alpha(im) or im.mode in ("P", "1", "LA") else "jpg"
-            data = encode(im, fmt, quality=95, keep_metadata=False)
+        jpeg = filetypes.extension(src) in ("jpg", "jpeg") and not _needs_rotation(src)
+        for im in iter_frames(src, animations=False):
+            ctx.check()
+            dpi = im.info.get("dpi", (0, 0))[0] or 150
+            dpi = max(72, min(600, float(dpi)))
+            width_pt = im.width * 72 / dpi
+            height_pt = im.height * 72 / dpi
+            page = doc.new_page(width=width_pt, height=height_pt)
+            data = None
+            if jpeg and im.mode in ("RGB", "L"):
+                data = src.read_bytes()
+                if not settings().get("keep_metadata"):
+                    try:
+                        data = jpeg_strip(data)
+                    except EngineError:
+                        data = None
+            if data is None:
+                fmt = "png" if has_alpha(im) or im.mode in ("P", "1", "LA") else "jpg"
+                data = encode(im, fmt, quality=95, keep_metadata=False)
             page.insert_image(page.rect, stream=data)
     doc.save(str(out), garbage=3, deflate=True)
     doc.close()
@@ -302,6 +505,7 @@ def images_to_pdf(ctx: Context, sources: list[Path], out: Path) -> Path:
 
 
 def _needs_rotation(path: Path) -> bool:
+    ensure_plugins()
     try:
         from PIL import Image
 
@@ -320,12 +524,12 @@ def images_to_docx(ctx: Context, sources: list[Path], out: Path) -> Path:
     usable = section.page_width - section.left_margin - section.right_margin
     tmp = ctx.temp_dir()
     for i, src in enumerate(sources):
-        ctx.check()
-        im = load(src)
-        path = tmp / f"img{i}.png"
-        save(flatten(im) if not has_alpha(im) else im, path, "png", keep_metadata=False)
-        width = min(usable, Emu(int(im.width / 96 * 914400)))
-        doc.add_picture(str(path), width=width)
+        for j, im in enumerate(iter_frames(src, animations=False)):
+            ctx.check()
+            path = tmp / f"img{i}-{j}.png"
+            save(flatten(im) if not has_alpha(im) else im, path, "png", keep_metadata=False)
+            width = min(usable, Emu(int(im.width / 96 * 914400)))
+            doc.add_picture(str(path), width=width)
     doc.save(str(out))
     return out
 
@@ -385,20 +589,34 @@ def _same_format_target(src: Path) -> str:
     return "png"
 
 
-def compress_bytes(src: Path, params: dict) -> tuple[bytes, str]:
+def compress_bytes(src: Path, params: dict, *, max_frames: int | None = None) -> tuple[bytes, str]:
+    """Compress in memory; `max_frames` keeps only the first frames of an animation (see estimate_size)."""
     from PIL import Image, features
 
     quality = int(params.get("quality", 75))
     max_side = params.get("max_side") or 0
     fmt = params.get("format", "keep")
     strip = params.get("strip_metadata", True)
-    im = load(src)
-    if max_side and max(im.size) > max_side:
-        im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-    target = _same_format_target(src) if fmt == "keep" else fmt
+    own = _same_format_target(src)
+    target = own if fmt == "keep" else fmt
+    # As in convert(): only an animation becomes an animated GIF/WebP, never the pages of a TIFF.
+    if target == own or (target in ANIMATED_TARGETS and is_animated(src)):
+        frames = load_frames(src, max_frames)
+    else:
+        frames = Frames([load(src)])
+    if max_side:
+        for frame in frames.images:
+            if max(frame.size) > max_side:
+                frame.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+    keep = not strip
+    colors = 256 if quality >= 70 else 128 if quality >= 45 else 64
+    if len(frames.images) > 1:
+        buf = io.BytesIO()
+        save_frames(frames, buf, target, quality=quality, keep_metadata=keep, colors=colors)
+        return buf.getvalue(), target
+    im = frames.images[0]
     if target in ("bmp", "tiff"):
         target = "png"
-    keep = not strip
     if target == "png":
         if quality >= 95:
             buf = io.BytesIO()
@@ -406,7 +624,6 @@ def compress_bytes(src: Path, params: dict) -> tuple[bytes, str]:
             kwargs = metadata_kwargs(out, keep)
             out.save(buf, "PNG", optimize=True, **kwargs)
             return buf.getvalue(), "png"
-        colors = 256 if quality >= 70 else 128 if quality >= 45 else 64
         rgba = _rgb_or_rgba(im)
         method = Image.Quantize.LIBIMAGEQUANT if features.check_feature("libimagequant") else Image.Quantize.FASTOCTREE
         quantized = rgba.quantize(colors=colors, method=method, dither=Image.Dither.FLOYDSTEINBERG)
@@ -415,10 +632,27 @@ def compress_bytes(src: Path, params: dict) -> tuple[bytes, str]:
         return buf.getvalue(), "png"
     if target == "gif":
         buf = io.BytesIO()
-        colors = 256 if quality >= 70 else 128 if quality >= 45 else 64
-        flatten(im).quantize(colors=colors).save(buf, "GIF", optimize=True)
+        save_frames(frames, buf, "gif", colors=colors)
         return buf.getvalue(), "gif"
     return encode(im, target, quality=quality, keep_metadata=keep), target
+
+
+def estimate_size(src: Path, params: dict) -> int:
+    """The size compress_bytes() would give, quickly: a long animation is measured on its first frames."""
+    from PIL import Image
+
+    ensure_plugins()
+    try:
+        with Image.open(src) as im:
+            total = getattr(im, "n_frames", 1)
+    except Exception:
+        total = 1
+    if total <= ESTIMATE_FRAMES:
+        return len(compress_bytes(src, params)[0])
+    # The first frame is stored whole and the others mostly as changes: extrapolate the changes only.
+    first = len(compress_bytes(src, params, max_frames=1)[0])
+    sample = len(compress_bytes(src, params, max_frames=ESTIMATE_FRAMES)[0])
+    return first + (sample - first) * (total - 1) // (ESTIMATE_FRAMES - 1)
 
 
 def compress(ctx: Context, src: Path, params: dict) -> Result:
@@ -435,39 +669,42 @@ def compress(ctx: Context, src: Path, params: dict) -> Result:
     return Result([out], message=msg)
 
 
-def _save_like_source(im, src: Path, out_suffix: str, ctx: Context, *, keep_metadata=None) -> Path:
+def _save_like_source(frames: Frames, src: Path, out_suffix: str, ctx: Context, *, keep_metadata=None) -> Path:
     fmt = _same_format_target(src)
     out = ctx.out(src, fmt, out_suffix)
     quality = 95 if fmt in ("jpg", "webp", "heic", "avif") else None
-    save(im, out, fmt, quality=quality, keep_metadata=keep_metadata)
+    save_frames(frames, out, fmt, quality=quality, keep_metadata=keep_metadata)
     return out
 
 
 def crop(ctx: Context, src: Path, params: dict) -> Result:
-    im = load(src)
-    x, y, w, h = (float(params[k]) for k in ("x", "y", "w", "h"))
-    box = (round(x * im.width), round(y * im.height), round((x + w) * im.width), round((y + h) * im.height))
-    box = (max(0, box[0]), max(0, box[1]), min(im.width, box[2]), min(im.height, box[3]))
-    if box[2] - box[0] < 1 or box[3] - box[1] < 1:
-        raise EngineError(_("The crop area is empty."))
-    out_im = im.crop(box)
-    out_w, out_h = params.get("out_w"), params.get("out_h")
-    if out_w and out_h and (int(out_w), int(out_h)) != out_im.size:
-        from PIL import Image
+    from PIL import Image
 
-        out_im = out_im.resize((int(out_w), int(out_h)), Image.Resampling.LANCZOS)
+    x, y, w, h = (float(params[k]) for k in ("x", "y", "w", "h"))
+    out_w, out_h = params.get("out_w"), params.get("out_h")
+
+    def cut(im):
+        box = (round(x * im.width), round(y * im.height), round((x + w) * im.width), round((y + h) * im.height))
+        box = (max(0, box[0]), max(0, box[1]), min(im.width, box[2]), min(im.height, box[3]))
+        if box[2] - box[0] < 1 or box[3] - box[1] < 1:
+            raise EngineError(_("The crop area is empty."))
+        out_im = im.crop(box)
+        if out_w and out_h and (int(out_w), int(out_h)) != out_im.size:
+            out_im = out_im.resize((int(out_w), int(out_h)), Image.Resampling.LANCZOS)
+        return out_im
+
+    frames = load_frames(src).map(cut)
     ctx.progress(0.6)
-    return Result([_save_like_source(out_im, src, _("Cropped"), ctx)])
+    return Result([_save_like_source(frames, src, _("Cropped"), ctx)])
 
 
 def resize(ctx: Context, src: Path, params: dict) -> Result:
     from PIL import Image
 
-    im = load(src)
-    width, height = resize_dimensions(im.width, im.height, params)
-    out_im = im.resize((width, height), Image.Resampling.LANCZOS)
+    frames = load_frames(src).map(
+        lambda im: im.resize(resize_dimensions(im.width, im.height, params), Image.Resampling.LANCZOS))
     ctx.progress(0.6)
-    return Result([_save_like_source(out_im, src, _("Resized"), ctx)])
+    return Result([_save_like_source(frames, src, _("Resized"), ctx)])
 
 
 def resize_dimensions(w: int, h: int, params: dict) -> tuple[int, int]:
@@ -487,15 +724,17 @@ def resize_dimensions(w: int, h: int, params: dict) -> tuple[int, int]:
             tw = round(w * th / h)
         elif tw and th:
             factor = min(tw / w, th / h)
-            tw, th = round(w * factor), round(h * factor)
+            fw, fh = round(w * factor), round(h * factor)
+            # A box already filled in from this ratio (and rounded) must not lose a pixel on the typed side.
+            if abs(fw - tw) > 1 or abs(fh - th) > 1:
+                tw, th = fw, fh
     return max(1, tw or w), max(1, th or h)
 
 
 def rotate(ctx: Context, src: Path, params: dict) -> Result:
-    im = load(src)
-    im = transform(im, params)
+    frames = load_frames(src).map(lambda im: transform(im, params))
     ctx.progress(0.6)
-    return Result([_save_like_source(im, src, _("Rotated"), ctx)])
+    return Result([_save_like_source(frames, src, _("Rotated"), ctx)])
 
 
 def transform(im, params: dict):
@@ -537,6 +776,8 @@ def adjust(im, params: dict):
         if key in params:
             p[key] = p.get(key, 0.0) + float(params[key])
     im = _to_8bit(im)
+    if im.mode in ("P", "PA") and has_alpha(im):
+        im = im.convert("RGBA")
     alpha = im.getchannel("A") if im.mode in ("RGBA", "LA") else None
     rgb = im.convert("RGB")
     arr = np.asarray(rgb, dtype=np.float32) / 255.0
@@ -572,23 +813,30 @@ def adjust(im, params: dict):
     out = Image.fromarray((arr * 255 + 0.5).astype(np.uint8), "RGB")
     if p.get("sharpness"):
         s = float(p["sharpness"])
+        # Radii are tuned on the 1000 px preview, so scale them up for the full-size export.
+        k = max(1.0, max(out.size) / 1000)
         if s > 0:
-            out = out.filter(ImageFilter.UnsharpMask(radius=2, percent=int(160 * s), threshold=2))
+            out = out.filter(ImageFilter.UnsharpMask(radius=2 * k, percent=int(160 * s), threshold=2))
         else:
-            out = out.filter(ImageFilter.GaussianBlur(radius=-s * 3))
+            out = out.filter(ImageFilter.GaussianBlur(radius=-s * 3 * k))
     if alpha is not None:
         out.putalpha(alpha)
     return out
 
 
 def edit(ctx: Context, src: Path, params: dict) -> Result:
-    im = load(src)
+    frames = load_frames(src)
     ctx.progress(0.3)
-    out_im = adjust(im, params)
+
+    def apply(im):
+        out_im = adjust(im, params)
+        if im.info.get("icc_profile"):
+            out_im.info["icc_profile"] = im.info["icc_profile"]
+        return out_im
+
+    frames = frames.map(apply)
     ctx.progress(0.7)
-    if im.info.get("icc_profile"):
-        out_im.info["icc_profile"] = im.info["icc_profile"]
-    return Result([_save_like_source(out_im, src, _("Edited"), ctx)])
+    return Result([_save_like_source(frames, src, _("Edited"), ctx)])
 
 
 def add_background(ctx: Context, src: Path, params: dict) -> Result:
@@ -608,16 +856,25 @@ def add_background(ctx: Context, src: Path, params: dict) -> Result:
 def annotate(ctx: Context, src: Path, params: dict) -> Result:
     from rayonite import render
 
-    im = load(src)
-    qimg = render.pil_to_qimage(im)
+    redact = params.get("redact")
+    # Redaction keeps the first frame only: its boxes would miss content that moves in later frames.
+    frames = Frames([load(src)]) if redact else load_frames(src)
     ctx.progress(0.3)
-    result = render.apply_shapes(qimg, params.get("shapes", []))
-    out_im = render.qimage_to_pil(result)
-    suffix = _("Redacted") if params.get("redact") else _("Annotated")
-    keep = False if params.get("redact") else None
-    if im.info.get("icc_profile") and not params.get("redact"):
-        out_im.info["icc_profile"] = im.info["icc_profile"]
-    return Result([_save_like_source(out_im, src, suffix, ctx, keep_metadata=keep)])
+
+    def draw(im):
+        out_im = render.qimage_to_pil(render.apply_shapes(render.pil_to_qimage(im), params.get("shapes", [])))
+        if im.info.get("icc_profile") and not redact:
+            out_im.info["icc_profile"] = im.info["icc_profile"]
+        return out_im
+
+    if filetypes.normalized_format(src) == "tiff":
+        # Document pages, not an animation: the shapes belong to the first page, the one shown.
+        frames.images[0] = draw(frames.images[0])
+    else:
+        frames = frames.map(draw)
+    suffix = _("Redacted") if redact else _("Annotated")
+    keep = False if redact else None
+    return Result([_save_like_source(frames, src, suffix, ctx, keep_metadata=keep)])
 
 
 def scan_codes(ctx: Context, src: Path) -> Result:
@@ -726,6 +983,12 @@ def _fmt_value(value) -> str:
         return ", ".join(_fmt_value(v) for v in value)[:200]
     if isinstance(value, float):
         return f"{value:g}"
+    if isinstance(value, str):
+        # Pillow decodes EXIF text as Latin-1, but editors (Rayonite included) write UTF-8.
+        try:
+            value = value.encode("latin-1").decode("utf-8")
+        except UnicodeError:
+            pass
     try:
         f = float(value)
         if f != int(f):
@@ -735,62 +998,91 @@ def _fmt_value(value) -> str:
     return str(value)[:200]
 
 
+def _file_exif(src: Path):
+    """The EXIF as stored in the file, Orientation included."""
+    from PIL import Image
+
+    ensure_plugins()
+    try:
+        with Image.open(src) as im:
+            return im.getexif()
+    except Exception as exc:
+        raise EngineError(_("Could not open this image.") + f"\n{exc}")
+
+
+def _orientation_exif(src: Path) -> bytes | None:
+    """An EXIF block holding only the source Orientation, when it is not the default one."""
+    from PIL import Image
+
+    try:
+        orientation = _file_exif(src).get(0x0112)
+    except EngineError:
+        return None
+    if orientation in (None, 1):
+        return None
+    exif = Image.Exif()
+    exif[0x0112] = orientation
+    return exif.tobytes()
+
+
 def strip_metadata(ctx: Context, src: Path, params: dict | None = None) -> Result:
     params = params or {}
     only_gps = params.get("only_gps", False)
     ext = filetypes.normalized_format(src)
     data = src.read_bytes()
     suffix = _("No Location") if only_gps else _("Clean")
-    if ext == "jpg" and not only_gps:
-        new = jpeg_strip(data)
-    elif ext == "png" and not only_gps:
-        new = png_strip(data)
-    elif ext == "webp" and not only_gps:
-        new = webp_strip(data)
-    else:
-        new = None
-    if new is None:
-        im = load(src)
-        if only_gps:
-            exif = im.getexif()
-            exif.pop(0x8825, None)
-            exif.pop(0x0112, None)
-            if ext == "jpg":
-                out = ctx.out(src, "jpg", suffix)
-                out.write_bytes(jpeg_replace_exif(data, b"Exif\x00\x00" + exif.tobytes()))
-                return Result([out], message=_("Location data removed."))
-            im.info["exif"] = exif.tobytes()
-            out = ctx.out(src, _same_format_target(src), suffix)
-            save(im, out, _same_format_target(src), quality=95, keep_metadata=True)
-            return Result([out], message=_("Location data removed."))
-        out = ctx.out(src, _same_format_target(src), suffix)
-        save(im, out, _same_format_target(src), quality=95, keep_metadata=False)
+    if ext == "jpg" and only_gps:
+        exif = _file_exif(src)
+        exif.pop(0x8825, None)
+        out = ctx.out(src, "jpg", suffix)
+        out.write_bytes(jpeg_replace_exif(_jpeg_xmp_without_gps(data), _keep_text(exif).tobytes()))
+        return Result([out], message=_("Location data removed."))
+    new = None
+    if not only_gps and ext in ("jpg", "png", "webp"):
+        # Keep the Orientation tag, or phone photos come out sideways.
+        orientation = _orientation_exif(src)
+        if ext == "jpg":
+            new = jpeg_strip(data)
+            if orientation:
+                new = jpeg_replace_exif(new, orientation)
+        elif ext == "png":
+            new = png_strip(data, orientation)
+        else:
+            new = webp_strip(data, orientation)
+    if new is not None:
+        out = ctx.out(src, filetypes.extension(src), suffix)
+        out.write_bytes(new)
         return Result([out], message=_("Metadata removed."))
-    out = ctx.out(src, filetypes.extension(src), suffix)
-    out.write_bytes(new)
+    frames = load_frames(src)
+    fmt = _same_format_target(src)
+    out = ctx.out(src, fmt, suffix)
+    if only_gps:
+        frames.images[0].getexif().pop(0x8825, None)
+        save_frames(frames, out, fmt, quality=95, keep_metadata=True)
+        return Result([out], message=_("Location data removed."))
+    save_frames(frames, out, fmt, quality=95, keep_metadata=False)
     return Result([out], message=_("Metadata removed."))
 
 
 def write_metadata(ctx: Context, src: Path, fields: dict) -> Result:
-    im = load(src)
-    exif = im.getexif()
+    jpeg = filetypes.normalized_format(src) == "jpg"
+    frames = None if jpeg else load_frames(src)
+    exif = _file_exif(src) if jpeg else frames.images[0].getexif()
     for key, tag in EDITABLE_EXIF.items():
         if key in fields:
             value = (fields[key] or "").strip()
             if value:
-                exif[tag] = value
+                # As str, Pillow writes ASCII and turns accented letters or '©' into '?'.
+                exif[tag] = value.encode("utf-8")
             else:
                 exif.pop(tag, None)
-    exif.pop(0x0112, None)
-    ext = filetypes.normalized_format(src)
-    if ext == "jpg":
+    if jpeg:
         out = ctx.out(src, "jpg", _("Edited"))
-        out.write_bytes(jpeg_replace_exif(src.read_bytes(), b"Exif\x00\x00" + exif.tobytes()))
+        out.write_bytes(jpeg_replace_exif(src.read_bytes(), _keep_text(exif).tobytes()))
         return Result([out])
-    im.info["exif"] = exif.tobytes()
     fmt = _same_format_target(src)
     out = ctx.out(src, fmt, _("Edited"))
-    save(im, out, fmt, quality=95, keep_metadata=True)
+    save_frames(frames, out, fmt, quality=95, keep_metadata=True)
     return Result([out])
 
 
@@ -850,6 +1142,25 @@ def jpeg_strip(data: bytes) -> bytes:
     return bytes(out)
 
 
+_XMP_APP1 = b"http://ns.adobe.com/xap/1.0/\x00"
+# XMP properties named after GPS (exif:GPSLatitude, drone-dji:GpsLongitude...), as attributes or elements.
+_XMP_GPS_NAME = rb"(?!xmlns:)(?=[\w.-]*:?[\w.-]*gps)[\w.-]+:[\w.-]+"
+_XMP_GPS = re.compile(rb"\s" + _XMP_GPS_NAME + rb"\s*=\s*(?:\"[^\"]*\"|'[^']*')"
+                      rb"|<(" + _XMP_GPS_NAME + rb")(?=[\s/>])[^>]*?(?:/>|>.*?</\1\s*>)", re.I | re.S)
+
+
+def _jpeg_xmp_without_gps(data: bytes) -> bytes:
+    out = bytearray(b"\xff\xd8")
+    for marker, segment in _iter_jpeg(data):
+        if marker == 0xE1 and segment[4:4 + len(_XMP_APP1)] == _XMP_APP1:
+            xmp = _XMP_GPS.sub(b"", segment[4 + len(_XMP_APP1):])
+            segment = b"\xff\xe1" + struct.pack(">H", 2 + len(_XMP_APP1) + len(xmp)) + _XMP_APP1 + xmp
+        out += segment
+        if marker == 0xD9:
+            break
+    return bytes(out)
+
+
 def jpeg_replace_exif(data: bytes, exif_payload: bytes) -> bytes:
     out = bytearray(b"\xff\xd8")
     inserted = False
@@ -870,7 +1181,8 @@ _PNG_KEEP = {b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"gAMA", b"cHRM", b"sR
              b"sBIT", b"pHYs", b"acTL", b"fcTL", b"fdAT", b"bKGD"}
 
 
-def png_strip(data: bytes) -> bytes:
+def png_strip(data: bytes, exif: bytes | None = None) -> bytes:
+    """Drop the metadata chunks; `exif` (as Exif.tobytes() returns it) is written back as the only EXIF."""
     if data[:8] != b"\x89PNG\r\n\x1a\n":
         raise EngineError(_("This is not a valid PNG file."))
     out = bytearray(data[:8])
@@ -881,16 +1193,21 @@ def png_strip(data: bytes) -> bytes:
         chunk = data[i:i + 12 + length]
         if ctype in _PNG_KEEP:
             out += chunk
+        if ctype == b"IHDR" and exif:
+            payload = b"eXIf" + exif.removeprefix(b"Exif\x00\x00")
+            out += struct.pack(">I", len(payload) - 4) + payload + struct.pack(">I", zlib.crc32(payload))
         i += 12 + length
         if ctype == b"IEND":
             break
     return bytes(out)
 
 
-def webp_strip(data: bytes) -> bytes:
+def webp_strip(data: bytes, exif: bytes | None = None) -> bytes:
+    """Drop the metadata chunks; `exif` (as Exif.tobytes() returns it) is written back as the only EXIF."""
     if data[:4] != b"RIFF" or data[8:12] != b"WEBP":
         raise EngineError(_("This is not a valid WebP file."))
     chunks = bytearray()
+    tail = b""
     i = 12
     while i + 8 <= len(data):
         fourcc = data[i:i + 4]
@@ -899,7 +1216,12 @@ def webp_strip(data: bytes) -> bytes:
         chunk = bytearray(data[i:i + 8 + padded])
         if fourcc == b"VP8X" and len(chunk) > 8:
             chunk[8] &= ~(0x08 | 0x04) & 0xFF
+            if exif:
+                chunk[8] |= 0x08
+                payload = exif.removeprefix(b"Exif\x00\x00")
+                tail = b"EXIF" + struct.pack("<I", len(payload)) + payload + b"\x00" * (len(payload) & 1)
         if fourcc not in (b"EXIF", b"XMP "):
             chunks += chunk
         i += 8 + padded
+    chunks += tail
     return b"RIFF" + struct.pack("<I", len(chunks) + 4) + b"WEBP" + bytes(chunks)

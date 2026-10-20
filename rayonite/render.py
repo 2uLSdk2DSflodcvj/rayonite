@@ -9,7 +9,7 @@ from __future__ import annotations
 import math
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
-from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath,
+from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QImageReader, QLinearGradient, QPainter, QPainterPath,
                            QPainterPathStroker, QPen, QPolygonF, QRadialGradient)
 
 # ---------------------------------------------------------------------------
@@ -18,6 +18,9 @@ from PySide6.QtGui import (QBrush, QColor, QFont, QImage, QLinearGradient, QPain
 
 
 def pil_to_qimage(im) -> QImage:
+    from rayonite.engine.images import _to_8bit
+
+    im = _to_8bit(im)  # 16-bit and float data would clip to white
     if im.mode not in ("RGB", "RGBA"):
         im = im.convert("RGBA" if "A" in im.mode or im.mode == "P" else "RGB")
     if im.mode == "RGB":
@@ -108,7 +111,9 @@ def paint_background(painter: QPainter, rect: QRectF, spec: dict, image_cache: d
         if image_cache is not None:
             img = image_cache.get(spec.get("path"))
         if img is None:
-            img = QImage(spec.get("path", ""))
+            reader = QImageReader(spec.get("path", ""))
+            reader.setAutoTransform(True)  # EXIF orientation of phone photos
+            img = reader.read()
             if image_cache is not None:
                 image_cache[spec.get("path")] = img
         if img.isNull():
