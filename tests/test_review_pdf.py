@@ -205,3 +205,56 @@ def test_pdf_to_xlsx_control_characters(tmp_path, monkeypatch):
     from openpyxl import load_workbook
 
     assert load_workbook(out).active["A1"].value == "badcell here"
+
+
+def test_redaction_images_hold_nothing_under_boxes(tmp_path):
+    """Every image of the output, read without its mask, is blank (one flat colour) under the boxes."""
+    import io
+
+    import numpy as np
+    from PIL import Image, ImageDraw
+
+    photo = Image.new("RGB", (300, 200), (230, 230, 240))
+    ImageDraw.Draw(photo).ellipse((150, 40, 260, 160), fill=(220, 30, 30))
+    buf = io.BytesIO()
+    photo.save(buf, "JPEG", quality=90)
+    doc = pymupdf.open()
+    page = doc.new_page(width=600, height=400)
+    shading = doc.get_new_xref()
+    doc.update_object(shading, "<</ShadingType 2 /ColorSpace /DeviceRGB /Coords [0 0 600 0] /Function "
+                               "<</FunctionType 2 /Domain [0 1] /C0 [0.1 0.2 0.6] /C1 [0.9 0.9 1] /N 1>>>>")
+    pattern = doc.get_new_xref()
+    doc.update_object(pattern, f"<</Type /Pattern /PatternType 2 /Shading {shading} 0 R>>")
+    content = doc.get_new_xref()
+    doc.update_object(content, "<<>>")
+    # Gradient background, then a vector "signature" curve crossing the box.
+    doc.update_stream(content, b"/Pattern cs /P0 scn 0 0 600 400 re f "
+                               b"1 0 0 RG 3 w 60 100 m 120 160 180 40 240 100 c 300 160 360 40 420 100 c S")
+    doc.xref_set_key(page.xref, "Contents", f"{content} 0 R")
+    doc.xref_set_key(page.xref, "Resources", f"<</Pattern<</P0 {pattern} 0 R>>>>")
+    page.insert_image(pymupdf.Rect(300, 200, 600, 400), stream=buf.getvalue())
+    src = tmp_path / "leak.pdf"
+    doc.save(str(src))
+    doc.close()
+    box = pymupdf.Rect(200, 260, 470, 360)  # over the middle of the curve and half of the red disc
+    res = _run(pdf.redact, src, {"boxes": {"0": [[box.x0 / 600, box.y0 / 400, box.width / 600, box.height / 400]]}})
+    out = pymupdf.open(str(res.outputs[0]))
+    page = out[0]
+    inner = box + (1, 1, -1, -1)
+    checked = 0
+    for xref, *_rest in page.get_images(full=True):
+        pix = pymupdf.Pixmap(out, xref)
+        if pix.n - pix.alpha != 3:
+            pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
+        pixels = np.frombuffer(pix.samples, np.uint8).reshape(pix.height, pix.width, pix.n)[:, :, :3]
+        for placed in page.get_image_rects(xref):
+            hidden = inner & placed
+            if hidden.is_empty:
+                continue
+            sx, sy = pix.width / placed.width, pix.height / placed.height
+            x0, x1 = int((hidden.x0 - placed.x0) * sx), int((hidden.x1 - placed.x0) * sx)
+            y0, y1 = int((hidden.y0 - placed.y0) * sy), int((hidden.y1 - placed.y0) * sy)
+            under = pixels[y0:y1, x0:x1].reshape(-1, 3).astype(int)
+            assert (under.max(axis=0) - under.min(axis=0)).max() < 40, f"image {xref} keeps content under the box"
+            checked += 1
+    assert checked  # the patch and the photo both overlap the box
