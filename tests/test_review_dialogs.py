@@ -327,6 +327,25 @@ def test_dialog_that_fits_does_not_scroll(ui, workdir):
     dlg.close()
 
 
+def test_window_body_shows_the_glass_without_the_app_stylesheet(ui):
+    from PySide6.QtGui import QPalette
+
+    from rayonite.ui.widgets import SHADOW, GlassWindow
+
+    previous = ui.styleSheet()
+    ui.setStyleSheet("")
+    try:
+        win = GlassWindow("Plain", 400, 300)
+        win.body_layout.addStretch(1)
+        win.show()
+        body = win.body_scroll.geometry()
+        shown = win.grab().toImage().pixelColor(SHADOW + 30, body.center().y())
+        assert shown.rgb() != win.palette().color(QPalette.ColorRole.Window).rgb()  # the scroll area filled it
+        win.close()
+    finally:
+        ui.setStyleSheet(previous)
+
+
 def test_dim_labels_follow_theme_changes(ui):
     from rayonite.ui import theme
     from rayonite.ui.widgets import label

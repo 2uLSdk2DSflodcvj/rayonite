@@ -146,11 +146,11 @@ def _coerce_row(row: list[str], decimals: bool = False) -> list:
             continue
         try:
             n = int(v)
-            if str(n) == v and len(v.lstrip("-")) <= 15:  # spreadsheets keep 15 significant digits
-                out.append(n)
-                continue
         except ValueError:
             pass
+        else:  # spreadsheets keep 15 significant digits: a longer ID must not become a float either
+            out.append(n if str(n) == v and len(v.lstrip("-")) <= 15 else value)
+            continue
         try:
             f = float(v)
             if math.isfinite(f) and (_text(f) == v or (decimals and _DECIMAL.fullmatch(v))):

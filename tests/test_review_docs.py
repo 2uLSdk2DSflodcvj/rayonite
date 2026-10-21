@@ -213,10 +213,11 @@ def test_word_html_gives_well_formed_epub(tmp_path):
     src.write_text('<html xmlns:o="urn:schemas-microsoft-com:office:office"><body><!-- converted by Word -->'
                    '<p class=MsoNormal>Hello<o:p></o:p></p><![if !vml]><img src="x.png" v:shapes="i1"><![endif]>'
                    '<p>In <st1:place w:st="on">Paris</st1:place></p><div @click="go" xml:lang="fr">ok</div>'
-                   "</body></html>", encoding="utf-8")
+                   "<p><math><![CDATA[x < y]]></math></p></body></html>", encoding="utf-8")
     chapters = _well_formed_epub(_run(documents.convert, src, "epub").outputs[0])
     body = "".join(chapters.values())
     assert "converted by Word" not in body and "Paris" in body and 'src="images/img1.png"' in body
+    assert "<![CDATA[x < y]]>" in body
 
 
 def test_html_embeds_only_images_from_its_folder(tmp_path):
@@ -312,14 +313,15 @@ def test_slides_to_images_land_once_across_drives(tmp_path, monkeypatch, mode):
 # -- spreadsheets ----------------------------------------------------------------
 
 def test_csv_values_are_not_rewritten(tmp_path):
-    line = "1E5,2.50,1.10,3.00,+33612345678,12345678901234567890,1_000,02134,1.5,-3,0,0.1,=> next"
+    line = "1E5,2.50,1.10,3.00,+33612345678,12345678901234567890,1_000,02134,1.5,-3,0,0.1,=> next,1234567890123456"
     src = tmp_path / "items.csv"
-    src.write_text("a,b,c,d,e,f,g,h,i,j,k,l,m\n" + line + "\n", encoding="utf-8")
+    src.write_text("a,b,c,d,e,f,g,h,i,j,k,l,m,n\n" + line + "\n", encoding="utf-8")
     assert sheets.read_delimited(src)[1][8:12] == [1.5, -3, 0, 0.1]
     tsv = _run(sheets.convert, src, "tsv").outputs[0]
     assert tsv.read_text(encoding="utf-8-sig").splitlines()[1] == line.replace(",", "\t")
     row = json.loads(_run(sheets.convert, src, "json").outputs[0].read_text(encoding="utf-8"))[0]
     assert row["e"] == "+33612345678" and row["h"] == "02134" and row["i"] == 1.5
+    assert row["n"] == "1234567890123456"  # 16 digits: a float would lose the last one in a spreadsheet
 
 
 def test_csv_decimals_are_numbers_in_spreadsheets(tmp_path):

@@ -123,6 +123,9 @@ def test_heic_outputs_drop_location(tmp_path):
     out = _run(images.convert, jpg, "heic").outputs[0]
     with Image.open(out) as im:
         assert not im.getexif() and not im.info.get("xmp")
+    (tmp_path / "c.heic").write_bytes(images.compress_bytes(src, {"quality": 60, "strip_metadata": True})[0])
+    with Image.open(tmp_path / "c.heic") as im:
+        assert not im.getexif() and not im.info.get("xmp")
 
 
 def test_jpeg_metadata_tools(tmp_path):
@@ -191,6 +194,7 @@ def test_tools_keep_every_frame(qapp, tmp_path):
     gif = _anim_gif(tmp_path / "a.gif")
     tiff = _tiff_pages(tmp_path / "m.tiff")
     for fn, params in [(images.crop, {"x": 0, "y": 0, "w": 0.5, "h": 1}), (images.rotate, {"rotate": 90}),
+                       (images.resize, {"mode": "percent", "percent": 50}),
                        (images.edit, {"filter": "vivid"}), (images.annotate, {"shapes": []}),
                        (images.write_metadata, {"artist": "Bob"}), (images.strip_metadata, {})]:
         out = _run(fn, gif, params).outputs[0]

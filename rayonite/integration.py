@@ -42,7 +42,7 @@ def _desktop_exec(cmd: list[str]) -> str:
     """Exec= value per the Desktop Entry spec: each argument double-quoted, then key-file escaped, % doubled."""
     if "%" in cmd[0]:  # GLib looks the program up before turning %% back into %
         cmd = ["sh", "-c", 'exec "$0" "$@"', *cmd]
-    quoted = ('"' +"".join("\\" + c if c in '"`$\\' else c for c in arg) + '"' for arg in cmd)
+    quoted = ('"' + "".join("\\" + c if c in '"`$\\' else c for c in arg) + '"' for arg in cmd)
     return " ".join(q.replace("\\", "\\\\").replace("%", "%%") for q in quoted)
 
 

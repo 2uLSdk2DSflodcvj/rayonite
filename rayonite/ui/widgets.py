@@ -34,6 +34,9 @@ class BodyScroll(QScrollArea):
         self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setWidget(body)
+        # Show the window's glass through, even without the app stylesheet (setWidget turns filling on).
+        self.viewport().setAutoFillBackground(False)
+        body.setAutoFillBackground(False)
 
     def minimumSizeHint(self) -> QSize:
         hint = self.widget().minimumSizeHint()

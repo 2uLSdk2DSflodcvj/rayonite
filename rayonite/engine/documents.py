@@ -578,14 +578,14 @@ class _DocxWriter:
 
 def write_epub(html: str, out: Path, title: str, author: str = "", language: str = "en") -> None:
     from bs4 import BeautifulSoup
-    from bs4.element import PreformattedString
+    from bs4.element import CData, PreformattedString
 
     title, author = _XML_ILLEGAL.sub("", title), _XML_ILLEGAL.sub("", author)
     soup = BeautifulSoup(html, "html.parser")
     _drop_xml_illegal(soup)
     # Chapters are XHTML: drop comments and declarations (Word's <![if !vml]>), and the namespace prefixes
-    # (Word's <o:p>, v:shapes="...") that would be undeclared there.
-    for node in soup.find_all(string=lambda s: isinstance(s, PreformattedString)):
+    # (Word's <o:p>, v:shapes="...") that would be undeclared there. CDATA is valid XML and holds text.
+    for node in soup.find_all(string=lambda s: isinstance(s, PreformattedString) and not isinstance(s, CData)):
         node.extract()
     for tag in soup.find_all(True):
         if not _XML_NAME.match(tag.name):
