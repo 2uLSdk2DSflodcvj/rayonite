@@ -12,7 +12,7 @@ from PyInstaller.utils.hooks import collect_submodules
 ROOT = Path(SPECPATH).parent
 WINDOWS = sys.platform == "win32"
 
-datas = [(str(ROOT / "rayonite" / "assets"), "rayonite/assets")]
+datas = [(str(ROOT / "rayonite" / "assets"), "rayonite/assets"), (str(ROOT / "LICENSE"), ".")]
 
 binaries = []
 ffmpeg_dir = ROOT / "packaging" / "ffmpeg"

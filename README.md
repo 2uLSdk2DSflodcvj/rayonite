@@ -169,12 +169,14 @@ Organisation du code :
 
 ## Licences
 
-Le code de Rayonite n'a pas encore de licence : choisissez-en une avant de publier. Les versions empaquetées
-incluent des composants sous licence copyleft, à prendre en compte pour la distribution :
-[PyMuPDF](https://pymupdf.readthedocs.io) (AGPL-3.0) et FFmpeg compilé avec x264/x265 (GPL), ce qui impose une
-licence compatible AGPL-3.0 pour distribuer les binaires. Autres composants : Qt/PySide6 (LGPL-3.0), pynput
-(LGPL-3.0), Pillow (MIT-CMU), pdf2docx, python-docx, python-pptx, openpyxl (MIT), mammoth (BSD), police
-[Inter](https://rsms.me/inter/) (SIL OFL 1.1, voir `rayonite/assets/fonts/OFL.txt`), icônes adaptées de
-[Lucide](https://lucide.dev) (ISC).
+Rayonite est un logiciel libre distribué sous licence **GNU Affero General Public License v3.0 ou ultérieure**
+(AGPL-3.0-or-later), voir le fichier [`LICENSE`](LICENSE). Cette licence est celle qu'imposent deux composants inclus
+dans les versions empaquetées : [PyMuPDF](https://pymupdf.readthedocs.io) (AGPL-3.0) et FFmpeg compilé avec x264/x265
+(GPL). Quiconque reçoit les programmes peut les utiliser, les modifier et les partager, à condition de fournir aussi le
+code source (y compris de ses modifications) sous la même licence.
+
+Autres composants : Qt/PySide6 (LGPL-3.0), pynput (LGPL-3.0), Pillow (MIT-CMU), pdf2docx, python-docx, python-pptx,
+openpyxl (MIT), mammoth (BSD), police [Inter](https://rsms.me/inter/) (SIL OFL 1.1, voir
+`rayonite/assets/fonts/OFL.txt`), icônes adaptées de [Lucide](https://lucide.dev) (ISC).
 
 « Tangerine » est le nom de l'application originale de @th2049 ; Rayonite n'y est pas affilié.
