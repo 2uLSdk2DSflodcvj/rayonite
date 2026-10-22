@@ -35,7 +35,8 @@ def targets_for(path: Path) -> list[str]:
 # ---------------------------------------------------------------------------
 
 def read(ctx: Context | None, src: Path, decimals: bool = False) -> list[Sheet]:
-    """decimals: also read CSV values such as '12.50' as numbers, for a spreadsheet that must add them up."""
+    """decimals: also read CSV values such as '12.50' as numbers, for a spreadsheet or JSON that must add them
+    up (a JSON price column must not mix "12.50" and 3.99)."""
     ext = filetypes.normalized_format(src)
     if ext in ("xlsx", "xlsm"):
         return read_xlsx(src)
@@ -337,7 +338,7 @@ def convert(ctx: Context, src: Path, target: str) -> Result:
         out.write_bytes(produced.read_bytes())
         return Result([out])
     ctx.progress(0.1)
-    sheets = read(ctx, src, decimals=target in ("xlsx", "ods"))
+    sheets = read(ctx, src, decimals=target in ("xlsx", "ods", "json"))
     ctx.check()
     ctx.progress(0.5)
     if not sheets:

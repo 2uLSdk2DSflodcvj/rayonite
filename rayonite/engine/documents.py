@@ -151,10 +151,11 @@ def _html_body(text: str, base_dir: Path) -> tuple[str, str]:
     base = base_dir.resolve()
     for img in soup.find_all("img"):
         src = img.get("src", "")
-        if src and not src.startswith(("data:", "http:", "https:")):
+        # Only images from the page's own folder: a crafted page must not pull other local files in, nor make
+        # Windows reach a host ('//host/x.png', '\\host\share\x.png') just to resolve the path.
+        if src and not src.startswith(("data:", "http:", "https:")) and not Path(src).anchor:
             local = (base_dir / src).resolve()
-            # Only images from the page's own folder: a crafted page must not pull other local files in.
-            if local.is_file() and local.is_relative_to(base) and filetypes.category(local) == filetypes.IMAGE:
+            if local.is_relative_to(base) and local.is_file() and filetypes.category(local) == filetypes.IMAGE:
                 img["src"] = _data_uri(local.read_bytes(), local.suffix)
     body = soup.body or soup
     return body.decode_contents(), title
@@ -329,6 +330,12 @@ def _drop_xml_illegal(soup) -> None:
                          else [_XML_ILLEGAL.sub("", v) for v in value])
 
 
+def _xml_qname(name: str, declared: set[str]) -> bool:
+    """Whether a tag or attribute name is valid XML with its namespace prefix, if any, declared."""
+    prefix, _sep, local = name.rpartition(":")
+    return bool(_XML_NAME.match(local) and (not prefix or (prefix in declared and _XML_NAME.match(prefix))))
+
+
 def html_to_pdf(ctx: Context, html: str, out: Path, title: str = "") -> None:
     import pymupdf
     from bs4 import BeautifulSoup
@@ -339,7 +346,7 @@ def html_to_pdf(ctx: Context, html: str, out: Path, title: str = "") -> None:
     content_width = pymupdf.paper_rect("a4").width - 2 * 56
     for img in soup.find_all("img"):
         path = folder / img.get("src", "")
-        if path.is_file():
+        if path.parent == folder and path.is_file():  # an extracted image, never a page's '//host/x.png'
             try:
                 from PIL import Image
 
@@ -585,14 +592,17 @@ def write_epub(html: str, out: Path, title: str, author: str = "", language: str
     _drop_xml_illegal(soup)
     # Chapters are XHTML: drop comments and declarations (Word's <![if !vml]>), and the namespace prefixes
     # (Word's <o:p>, v:shapes="...") that would be undeclared there. CDATA is valid XML and holds text.
+    # xlink: (SVG) and epub: are declared on each chapter, as HTML and EPUB sources declare them on a root we drop.
     for node in soup.find_all(string=lambda s: isinstance(s, PreformattedString) and not isinstance(s, CData)):
         node.extract()
     for tag in soup.find_all(True):
-        if not _XML_NAME.match(tag.name):
+        declared = {"xml", "xlink", "epub"}
+        declared.update(a[6:] for t in (tag, *tag.parents) for a, v in t.attrs.items() if a.startswith("xmlns:") and v)
+        if not _xml_qname(tag.name, declared):
             tag.unwrap()
             continue
         for attr in list(tag.attrs):
-            if not (_XML_NAME.match(attr) or attr.startswith(("xml:", "xmlns:"))):
+            if not _xml_qname(attr, declared | {"xmlns"}) or (attr.startswith("xmlns:") and not tag[attr]):
                 del tag[attr]
     images: list[tuple[str, bytes, str]] = []
     for img in soup.find_all("img"):
@@ -644,7 +654,8 @@ def write_epub(html: str, out: Path, title: str, author: str = "", language: str
         for i, (chapter_title, nodes) in enumerate(chapters, 1):
             body = "".join(n.decode(formatter="minimal") if hasattr(n, "decode") else esc(str(n)) for n in nodes)
             doc = ('<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE html>\n'
-                   f'<html xmlns="http://www.w3.org/1999/xhtml" xml:lang="{language}"><head><meta charset="utf-8"/>'
+                   '<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" '
+                   f'xmlns:xlink="http://www.w3.org/1999/xlink" xml:lang="{language}"><head><meta charset="utf-8"/>'
                    f'<title>{esc(chapter_title)}</title><link rel="stylesheet" href="style.css"/></head>'
                    f'<body>{body}</body></html>')
             zf.writestr(f"OEBPS/chapter{i}.xhtml", doc, compress_type=zipfile.ZIP_DEFLATED)

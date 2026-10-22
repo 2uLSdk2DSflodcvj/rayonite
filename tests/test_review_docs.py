@@ -220,6 +220,18 @@ def test_word_html_gives_well_formed_epub(tmp_path):
     assert "<![CDATA[x < y]]>" in body
 
 
+def test_epub_keeps_svg_links_and_declared_prefixes(tmp_path):
+    src = tmp_path / "icons.html"
+    src.write_text('<body><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink">'
+                   '<defs><circle id="c" r="5"/></defs><use xlink:href="#c" fill="red"/></svg>'
+                   '<svg xmlns="http://www.w3.org/2000/svg"><use xlink:href="#c"/></svg>'
+                   '<aside epub:type="footnote">n<o:p></o:p><x:y xmlns:x="urn:x" x:z="1">kept</x:y>'
+                   '<xmlns:q>w</xmlns:q><b xmlns:e="" e:f="1">b</b></aside></body>', encoding="utf-8")
+    body = "".join(_well_formed_epub(_run(documents.convert, src, "epub").outputs[0]).values())
+    assert body.count('xlink:href="#c"') == 2 and 'epub:type="footnote"' in body
+    assert "o:p" not in body and 'x:z="1"' in body and "kept</x:y>" in body
+
+
 def test_html_embeds_only_images_from_its_folder(tmp_path):
     from PIL import Image
 
@@ -237,6 +249,26 @@ def test_html_embeds_only_images_from_its_folder(tmp_path):
     with zipfile.ZipFile(epub) as zf:
         images = [zf.read(n) for n in zf.namelist() if n.startswith("OEBPS/images/")]
     assert len(images) == 1 and images[0].startswith(b"\x89PNG")
+
+
+def test_html_image_paths_with_a_root_are_never_resolved(tmp_path, monkeypatch):
+    touched = []
+
+    def spy(real):
+        def wrapper(self, *args, **kwargs):
+            touched.append(str(self))
+            return real(self, *args, **kwargs)
+        return wrapper
+
+    src = tmp_path / "page.html"
+    src.write_text('<p><img src="//fileserver/share/a.png"><img src="/etc/hostname"><img src="b.png"></p>',
+                   encoding="utf-8")
+    # On Windows, resolving or stat-ing '//host/share/a.png' connects to that host.
+    monkeypatch.setattr(Path, "resolve", spy(Path.resolve))
+    monkeypatch.setattr(Path, "is_file", spy(Path.is_file))
+    _run(documents.convert, src, "pdf")
+    assert not [t for t in touched if "fileserver" in t or "hostname" in t]
+    assert str(tmp_path / "b.png") in touched
 
 
 def test_odt_rtf_from_markdown_and_epub_go_through_docx(tmp_path, monkeypatch):
@@ -335,6 +367,8 @@ def test_csv_decimals_are_numbers_in_spreadsheets(tmp_path):
     assert [row[1] for row in sheets.read(None, ods)[0][1][1:]] == [12.5, 3, 0.75, "0042"]
     tsv = _run(sheets.convert, src, "tsv").outputs[0]
     assert tsv.read_text(encoding="utf-8-sig").splitlines()[1:3] == ["Tea\t12.50", "Cake\t3.00"]
+    rows = json.loads(_run(sheets.convert, src, "json").outputs[0].read_text(encoding="utf-8"))
+    assert [row["price"] for row in rows] == [12.5, 3, 0.75, "0042"]  # not "12.50" next to 0.75
 
 
 def test_utf16_csv_with_bom(tmp_path):
