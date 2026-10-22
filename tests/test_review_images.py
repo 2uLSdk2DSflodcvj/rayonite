@@ -167,6 +167,19 @@ def test_tiff_from_camera_photo(tmp_path):
         assert im.size == (200, 100) and im.getexif().get(0x013B) == "Alice"
 
 
+def test_tiff_ignores_layout_tags_in_exif(tmp_path):
+    exif = Image.Exif()
+    # An Android portrait photo: its size before rotation, and stale layout tags from an editor.
+    exif.update({0x0100: 200, 0x0101: 100, 0x0112: 6, 0x0106: 6, 0x0115: 3, 0x011C: 2, 0x013B: "Alice"})
+    for mode, colour in (("RGB", (200, 30, 30)), ("L", (90, 90, 90))):
+        src = tmp_path / f"{mode}.jpg"
+        Image.new("RGB", (200, 100), colour).convert(mode).save(src, exif=exif.tobytes(), quality=95)
+        with Image.open(_run(images.convert, src, "tiff").outputs[0]) as im:
+            im.load()
+            assert (im.size, im.mode, im.getexif().get(0x013B)) == ((100, 200), mode, "Alice")
+            assert max(abs(a - b) for a, b in zip(im.convert("RGB").getpixel((5, 5)), colour)) < 8
+
+
 def test_pdf_jpeg_without_metadata(tmp_path):
     import pymupdf
 
@@ -244,6 +257,54 @@ def test_truncated_animation_keeps_readable_frames(tmp_path):
     assert len(_frames(_run(images.convert, src, "webp").outputs[0])[0]) == 3
     (tmp_path / "c.gif").write_bytes(images.compress_bytes(src, {"quality": 60})[0])
     assert len(_frames(tmp_path / "c.gif")[0]) == 3
+
+
+def test_tools_hold_few_frames(tmp_path, monkeypatch):
+    import weakref
+
+    src = tmp_path / "long.gif"
+    # Clearly different frames: a lossy WebP encoder merges near-identical consecutive ones.
+    frames = [Image.new("RGB", (64, 48), (i * 53 % 256, i * 101 % 256, i * 197 % 256)) for i in range(30)]
+    frames[0].save(src, save_all=True, append_images=frames[1:], duration=50, loop=0)
+    live, peak = [0], [0]  # decoded frames still alive (Pillow images cannot go in a WeakSet)
+    iter_frames = images.iter_frames
+
+    def gone():
+        live[0] -= 1
+
+    def counting(*args, **kwargs):
+        for im in iter_frames(*args, **kwargs):
+            live[0] += 1
+            peak[0] = max(peak[0], live[0])
+            weakref.finalize(im, gone)
+            yield im
+
+    monkeypatch.setattr(images, "iter_frames", counting)
+    for fn, params in [(images.crop, {"x": 0, "y": 0, "w": 0.5, "h": 1}), (images.edit, {"filter": "vivid"}),
+                       (images.strip_metadata, {})]:
+        peak[0] = 0
+        assert len(_frames(_run(fn, src, params).outputs[0])[0]) == 30 and peak[0] <= 3
+    for params in ({"quality": 60}, {"quality": 60, "format": "webp"}, {"quality": 60, "format": "webp", "max_side": 32}):
+        peak[0] = 0
+        (tmp_path / "c").write_bytes(images.compress_bytes(src, params)[0])
+        # Pillow's WebP writer takes a list: resized frames are all held, at their smaller size.
+        assert len(_frames(tmp_path / "c")[0]) == 30 and (peak[0] <= 3 or "max_side" in params)
+
+
+def test_out_of_memory_is_not_a_truncated_file(tmp_path, monkeypatch):
+    from PIL import GifImagePlugin
+
+    seek = GifImagePlugin.GifImageFile.seek
+
+    def failing_seek(self, frame):
+        if frame == 2:
+            raise MemoryError
+        seek(self, frame)
+
+    gif = _anim_gif(tmp_path / "a.gif")
+    monkeypatch.setattr(GifImagePlugin.GifImageFile, "seek", failing_seek)
+    with pytest.raises(MemoryError):
+        _run(images.crop, gif, {"x": 0, "y": 0, "w": 0.5, "h": 1})
 
 
 def test_animation_convert_streams_frames(tmp_path, monkeypatch):
@@ -337,9 +398,13 @@ def test_utf8_text_survives_tiff_and_conversion(tmp_path):
 def test_annotate_marks_only_the_first_tiff_page(qapp, tmp_path):
     src = _tiff_pages(tmp_path / "m.tiff")
     shape = {"type": "rect", "rect": [0.1, 0.1, 0.4, 0.2], "color": "#ffffff", "width": 6, "fill": True}
-    with Image.open(_run(images.annotate, src, {"shapes": [shape]}).outputs[0]) as im:
-        pixels = [frame.convert("RGB").getpixel((30, 15)) for frame in ImageSequence.Iterator(im)]
-    assert pixels[0] != (255, 0, 0) and pixels[1:] == [(0, 255, 0), (0, 0, 255)]
+    box = {"type": "redact", "rect": [0.1, 0.1, 0.4, 0.2], "color": "#000000", "width": 6}
+    for params in ({"shapes": [shape]}, {"shapes": [box], "redact": True}):
+        result = _run(images.annotate, src, params)
+        with Image.open(result.outputs[0]) as im:
+            pixels = [frame.convert("RGB").getpixel((30, 15)) for frame in ImageSequence.Iterator(im)]
+        assert pixels[0] != (255, 0, 0) and pixels[1:] == [(0, 255, 0), (0, 0, 255)]
+    assert result.message  # the redaction says that the other pages are unchanged
 
 
 def test_cmyk_profile_not_kept_on_rgb(tmp_path):

@@ -112,6 +112,8 @@ STRINGS: dict[str, str] = {
     "XMP data": "Données XMP",
     "Other": "Autres",
     "Location data removed.": "Données de position supprimées.",
+    "Only the first page was redacted; the other pages are unchanged.":
+        "Seule la première page a été caviardée ; les autres pages sont inchangées.",
     "Embedded": "Intégré",
     "Unsupported image format: {fmt}": "Format d'image non pris en charge : {fmt}",
     "LibreOffice could not convert this file.": "LibreOffice n'a pas pu convertir ce fichier.",

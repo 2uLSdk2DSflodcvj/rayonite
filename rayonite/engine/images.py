@@ -192,15 +192,23 @@ def _tiff_ready(im):
     return out
 
 
+# TIFF tags that describe how the pixels are stored (size, samples, strips, tiles, YCbCr, ICC profile).
+_TIFF_LAYOUT_TAGS = (*range(0x00FE, 0x0104), *range(0x0106, 0x010B), 0x0111, *range(0x0115, 0x011A), 0x011C,
+                     *range(0x0120, 0x0126), 0x012D, 0x013D, *range(0x0140, 0x0146), 0x014A,
+                     *range(0x014C, 0x014F), 0x0150, *range(0x0152, 0x0157), 0x015B, *range(0x0200, 0x0215),
+                     0x8773)
+
+
 def _tiff_meta(meta: dict, out) -> dict:
     meta = _fit_profile(meta, out)
     if "exif" in meta:
         from PIL import Image
 
-        # libtiff cannot write the Exif/GPS/Interop sub-IFDs and fails the whole save on them.
+        # libtiff cannot write the Exif/GPS/Interop sub-IFDs and fails the whole save on them. Pillow lets
+        # layout tags override its own, and phone photos carry their size before rotation.
         exif = Image.Exif()
         exif.load(meta["exif"])
-        for tag in (0x8769, 0x8825, 0xA005):
+        for tag in (0x8769, 0x8825, 0xA005, *_TIFF_LAYOUT_TAGS):
             exif.pop(tag, None)
         meta = {**meta, "exif": _keep_text(exif)}  # not bytes, which Pillow would decode again
     return meta
@@ -289,14 +297,33 @@ def encode(im, fmt: str, **kwargs) -> bytes:
 
 @dataclass
 class Frames:
-    """The frames of an animation or the pages of a TIFF; a single image otherwise."""
+    """The frames of an animation or the pages of a TIFF; a single image when `path` is None.
 
-    images: list
-    durations: list[int] = field(default_factory=list)
+    Only the first frame is held: the others are read from `path` again, one at a time, when saved, as a
+    long screen recording does not fit in memory."""
+
+    first: object
+    path: Path | None = None
+    limit: int | None = None
     loop: int | None = None
+    steps: list = field(default_factory=list)
 
     def map(self, fn) -> Frames:
-        return Frames([fn(im) for im in self.images], self.durations, self.loop)
+        return Frames(fn(self.first), self.path, self.limit, self.loop, [*self.steps, fn])
+
+    def __iter__(self):
+        """Yield each frame, with its duration."""
+        if self.path is None:
+            yield self.first, int(self.first.info.get("duration") or 100)
+            return
+        for index, im in enumerate(itertools.islice(iter_frames(self.path), self.limit)):
+            duration = int(im.info.get("duration") or 100)
+            if index == 0:
+                im = self.first
+            else:
+                for fn in self.steps:
+                    im = fn(im)
+            yield im, duration
 
 
 def iter_frames(path: Path, *, animations: bool = True):
@@ -324,6 +351,8 @@ def iter_frames(path: Path, *, animations: bool = True):
                     frame = ImageOps.exif_transpose(im)
                 except Exception:
                     frame = im.copy()
+            except MemoryError:
+                raise
             except Exception as exc:
                 if index == 0:
                     raise EngineError(_("Could not open this image.") + f"\n{exc}")
@@ -332,8 +361,18 @@ def iter_frames(path: Path, *, animations: bool = True):
 
 
 def load_frames(path: Path, limit: int | None = None) -> Frames:
-    images = list(itertools.islice(iter_frames(path), limit))
-    return Frames(images, [int(im.info.get("duration") or 100) for im in images], images[0].info.get("loop"))
+    frames = iter_frames(path)
+    first = next(frames)
+    more = limit != 1 and next(frames, None) is not None
+    frames.close()
+    return Frames(first, path if more else None, limit, first.info.get("loop"))
+
+
+def _drain(items: list):
+    """Yield the items after the first, letting go of each one: the GIF writer keeps its own copy."""
+    for index in range(1, len(items)):
+        item, items[index] = items[index], None
+        yield item
 
 
 def _write(path, data: bytes) -> None:
@@ -347,8 +386,8 @@ def save_frames(frames: Frames, path: Path, fmt: str, *, quality: int | None = N
                 keep_metadata: bool | None = None, colors: int = 256) -> None:
     """Save every frame as an animated GIF/WebP/PNG or a multi-page TIFF; other formats get the first one."""
     fmt = fmt.lower().lstrip(".")
-    first = frames.images[0]
-    if len(frames.images) == 1 or fmt not in ("gif", "webp", "png", "tif", "tiff"):
+    first = frames.first
+    if frames.path is None or fmt not in ("gif", "webp", "png", "tif", "tiff"):
         if fmt == "gif":
             _gif_palette(first, colors).save(path, "GIF", optimize=True)
         else:
@@ -356,26 +395,32 @@ def save_frames(frames: Frames, path: Path, fmt: str, *, quality: int | None = N
         return
     meta = metadata_kwargs(first, keep_metadata)
     loop = frames.loop
+    # Each frame is held only in its output form, as the writers need them all.
     if fmt in ("tif", "tiff"):
-        pages = [_tiff_ready(im) for im in frames.images]
+        pages = [_tiff_ready(im) for im, _duration in frames]
         pages[0].save(path, "TIFF", save_all=True, append_images=pages[1:], compression="tiff_lzw",
                       **_tiff_meta(meta, pages[0]))
-    elif fmt == "gif":
-        pal = [_gif_palette(im, colors) for im in frames.images]
-        alpha = any("transparency" in p.info for p in pal)
-        pal[0].save(path, "GIF", save_all=True, append_images=pal[1:], duration=frames.durations,
+        return
+    out, durations = [], []
+    for im, duration in frames:
+        out.append(_gif_palette(im, colors) if fmt == "gif" else _rgb_or_rgba(im))
+        durations.append(duration)
+    if fmt == "gif":
+        alpha = any("transparency" in p.info for p in out)
+        out[0].save(path, "GIF", save_all=True, append_images=_drain(out), duration=durations,
                     disposal=2 if alpha else 1, optimize=False, **({} if loop is None else {"loop": loop}))
-    else:
-        out = [_rgb_or_rgba(im) for im in frames.images]
-        alpha = any(has_alpha(im) for im in out)
-        if any(im.mode == "RGBA" for im in out):
-            out = [im if im.mode == "RGBA" else im.convert("RGBA") for im in out]
-        if fmt == "png":
-            # A GIF without a loop count plays once.
-            out[0].save(path, "PNG", save_all=True, append_images=out[1:], duration=frames.durations,
-                        loop=1 if loop is None else loop, **_fit_profile(meta, out[0]))
-            return
-        _save_webp_animation(out[0], out[1:], path, frames.durations, loop, alpha, meta, quality)
+        return
+    alpha = any(has_alpha(im) for im in out)
+    if any(im.mode == "RGBA" for im in out):
+        for index, im in enumerate(out):
+            if im.mode != "RGBA":
+                out[index] = im.convert("RGBA")
+    if fmt == "png":
+        # A GIF without a loop count plays once. The writer reads the frames twice: no generator here.
+        out[0].save(path, "PNG", save_all=True, append_images=out[1:], duration=durations,
+                     loop=1 if loop is None else loop, **_fit_profile(meta, out[0]))
+        return
+    _save_webp_animation(out[0], out[1:], path, durations, loop, alpha, meta, quality)
 
 
 def _save_webp_animation(first, rest: list, path: Path, durations: list[int], loop: int | None, alpha: bool,
@@ -451,7 +496,8 @@ def convert(ctx: Context, src: Path, target: str) -> Result:
     return Result([out])
 
 
-def _convert_animation(src: Path, out: Path, target: str) -> None:
+def _convert_animation(src: Path, out: Path, target: str, *, quality: int | None = None,
+                       keep_metadata: bool | None = None) -> None:
     """Convert an animation one frame at a time: a long screen recording does not fit in memory."""
     from PIL import Image, ImageSequence
 
@@ -465,7 +511,7 @@ def _convert_animation(src: Path, out: Path, target: str) -> None:
             alpha = alpha or has_alpha(_rgb_or_rgba(frame))
         im.seek(0)
         if target == "webp":
-            _save_webp_animation(im, [], out, durations, loop, alpha, metadata_kwargs(im))
+            _save_webp_animation(im, [], out, durations, loop, alpha, metadata_kwargs(im, keep_metadata), quality)
             return
         pal = (_gif_palette(frame) for frame in ImageSequence.Iterator(im))
         next(pal).save(out, "GIF", save_all=True, append_images=pal, duration=durations,
@@ -599,22 +645,33 @@ def compress_bytes(src: Path, params: dict, *, max_frames: int | None = None) ->
     strip = params.get("strip_metadata", True)
     own = _same_format_target(src)
     target = own if fmt == "keep" else fmt
+    keep = not strip
+    colors = 256 if quality >= 70 else 128 if quality >= 45 else 64
+    if target == "webp" and not max_side and max_frames is None and is_animated(src) and not _needs_rotation(src):
+        # The WebP writer holds every frame it is given: let it read them from the file instead.
+        buf = io.BytesIO()
+        try:
+            _convert_animation(src, buf, target, quality=quality, keep_metadata=keep)
+            return buf.getvalue(), target
+        except OSError:
+            pass  # a truncated file (a partial download): below, with the frames that can be read
     # As in convert(): only an animation becomes an animated GIF/WebP, never the pages of a TIFF.
     if target == own or (target in ANIMATED_TARGETS and is_animated(src)):
         frames = load_frames(src, max_frames)
     else:
-        frames = Frames([load(src)])
+        frames = Frames(load(src))
     if max_side:
-        for frame in frames.images:
-            if max(frame.size) > max_side:
-                frame.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-    keep = not strip
-    colors = 256 if quality >= 70 else 128 if quality >= 45 else 64
-    if len(frames.images) > 1:
+        def shrink(im):
+            if max(im.size) > max_side:
+                im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
+            return im
+
+        frames = frames.map(shrink)
+    if frames.path is not None:
         buf = io.BytesIO()
         save_frames(frames, buf, target, quality=quality, keep_metadata=keep, colors=colors)
         return buf.getvalue(), target
-    im = frames.images[0]
+    im = frames.first
     if target in ("bmp", "tiff"):
         target = "png"
     if target == "png":
@@ -857,8 +914,9 @@ def annotate(ctx: Context, src: Path, params: dict) -> Result:
     from rayonite import render
 
     redact = params.get("redact")
-    # Redaction keeps the first frame only: its boxes would miss content that moves in later frames.
-    frames = Frames([load(src)]) if redact else load_frames(src)
+    tiff = filetypes.normalized_format(src) == "tiff"
+    # Redaction keeps the first frame of an animation only: its boxes would miss content that moves.
+    frames = Frames(load(src)) if redact and not tiff else load_frames(src)
     ctx.progress(0.3)
 
     def draw(im):
@@ -867,14 +925,17 @@ def annotate(ctx: Context, src: Path, params: dict) -> Result:
             out_im.info["icc_profile"] = im.info["icc_profile"]
         return out_im
 
-    if filetypes.normalized_format(src) == "tiff":
+    message = None
+    if tiff:
         # Document pages, not an animation: the shapes belong to the first page, the one shown.
-        frames.images[0] = draw(frames.images[0])
+        frames.first = draw(frames.first)
+        if redact and frames.path is not None:
+            message = _("Only the first page was redacted; the other pages are unchanged.")
     else:
         frames = frames.map(draw)
     suffix = _("Redacted") if redact else _("Annotated")
     keep = False if redact else None
-    return Result([_save_like_source(frames, src, suffix, ctx, keep_metadata=keep)])
+    return Result([_save_like_source(frames, src, suffix, ctx, keep_metadata=keep)], message=message)
 
 
 def scan_codes(ctx: Context, src: Path) -> Result:
@@ -1057,7 +1118,7 @@ def strip_metadata(ctx: Context, src: Path, params: dict | None = None) -> Resul
     fmt = _same_format_target(src)
     out = ctx.out(src, fmt, suffix)
     if only_gps:
-        frames.images[0].getexif().pop(0x8825, None)
+        frames.first.getexif().pop(0x8825, None)
         save_frames(frames, out, fmt, quality=95, keep_metadata=True)
         return Result([out], message=_("Location data removed."))
     save_frames(frames, out, fmt, quality=95, keep_metadata=False)
@@ -1067,7 +1128,7 @@ def strip_metadata(ctx: Context, src: Path, params: dict | None = None) -> Resul
 def write_metadata(ctx: Context, src: Path, fields: dict) -> Result:
     jpeg = filetypes.normalized_format(src) == "jpg"
     frames = None if jpeg else load_frames(src)
-    exif = _file_exif(src) if jpeg else frames.images[0].getexif()
+    exif = _file_exif(src) if jpeg else frames.first.getexif()
     for key, tag in EDITABLE_EXIF.items():
         if key in fields:
             value = (fields[key] or "").strip()
