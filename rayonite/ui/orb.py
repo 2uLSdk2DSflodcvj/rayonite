@@ -35,6 +35,7 @@ class Orb(QWidget):
         self.anim.frame.connect(self.update)
         self.hover = self.anim.spring(0.0, 380, 0.7)
         self.drop = self.anim.spring(0.0, 300, 0.6)
+        self._dropping = lambda: self.drop.value > 0.01  # one predicate: keep_alive dedupes by identity
         self.appear = self.anim.spring(0.0, 220, 0.7)
         self._icon = QImage()
         self._press: QPoint | None = None
@@ -93,7 +94,8 @@ class Orb(QWidget):
             self.clicked.emit()
 
     def dragEnterEvent(self, event) -> None:
-        if event.mimeData().hasUrls():
+        # Only local files: the wheel cannot take a web link and would wait for it forever.
+        if any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
             self.drop.set(1)
             self.anim.start()
@@ -127,7 +129,7 @@ class Orb(QWidget):
                 p.setPen(QPen(ring, 2))
                 p.setBrush(Qt.BrushStyle.NoBrush)
                 p.drawEllipse(c, r + 4 + phase * 14, r + 4 + phase * 14)
-            self.anim.keep_alive(lambda: self.drop.value > 0.01)
+            self.anim.keep_alive(self._dropping)
         size = int(r * 2.25)
         if self._icon.width() != size:
             self._icon = appicon.render(max(16, size))

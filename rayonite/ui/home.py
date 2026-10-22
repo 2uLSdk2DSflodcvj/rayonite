@@ -34,7 +34,7 @@ class DropZone(QWidget):
         self.anim.keep_alive(lambda: self.isVisible())
 
     def dragEnterEvent(self, event) -> None:
-        if event.mimeData().hasUrls():
+        if any(url.isLocalFile() for url in event.mimeData().urls()):
             event.acceptProposedAction()
             self.over.set(1)
             self.anim.start()
@@ -244,7 +244,11 @@ class HomeWindow(GlassWindow):
         hide_btn = Button(_("Keep running in background"), "primary")
         hide_btn.clicked.connect(self.close_animated)
         self.set_footer([settings_btn, quit_btn], [hide_btn])
-        controller.jobs.completed.connect(lambda _job: self.refresh_recent())
+        # A bound method, unlike a lambda, is disconnected when the window is deleted.
+        controller.jobs.completed.connect(self._job_completed)
+
+    def _job_completed(self, _job) -> None:
+        self.refresh_recent()
 
     def refresh_recent(self) -> None:
         while self.recent_layout.count():

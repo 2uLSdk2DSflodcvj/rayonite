@@ -5,18 +5,76 @@ from __future__ import annotations
 import getpass
 import hashlib
 import json
+import os
 import sys
+from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QObject, QTimer, Signal
+from PySide6.QtCore import QByteArray, QLockFile, QObject, QStandardPaths, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
+
+from rayonite.config import config_dir
+
+
+def runtime_dir() -> Path:
+    """A per-user folder other users cannot write to (a name in the shared /tmp could be taken over)."""
+    if sys.platform == "win32":
+        local = os.environ.get("LOCALAPPDATA")
+        if not local:
+            return config_dir()
+        path = Path(local) / "Rayonite"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+    # $XDG_RUNTIME_DIR, or a private /tmp/runtime-<user>; empty if neither is safe.
+    runtime = QStandardPaths.writableLocation(QStandardPaths.StandardLocation.RuntimeLocation)
+    return Path(runtime) if runtime else config_dir()
+
+
+def _session_id() -> int | None:
+    """Windows logon session: one user can be logged on twice (Remote Desktop), with an instance in each."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        kernel32 = ctypes.windll.kernel32
+        session = wintypes.DWORD()
+        if kernel32.ProcessIdToSessionId(kernel32.GetCurrentProcessId(), ctypes.byref(session)):
+            return session.value
+    except Exception:
+        pass
+    return None
+
+
+def _session_suffix() -> str:
+    session = _session_id()
+    return "" if session is None else f"-{session}"
 
 
 def server_name() -> str:
+    if sys.platform != "win32":
+        return str(runtime_dir() / "rayonite.sock")
+    # Pipe names are machine-wide: one per user and session, and send_to_running checks the server's session.
     try:
         user = getpass.getuser()
     except Exception:
         user = "user"
-    return "rayonite-" + hashlib.sha1(user.encode("utf-8")).hexdigest()[:12]
+    return "rayonite-" + hashlib.sha1(user.encode("utf-8")).hexdigest()[:12] + _session_suffix()
+
+
+def _server_in_our_session(socket: QLocalSocket) -> bool:
+    ours = _session_id()
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        theirs = wintypes.ULONG()
+        if ours is None or not ctypes.windll.kernel32.GetNamedPipeServerSessionId(
+                wintypes.HANDLE(socket.socketDescriptor()), ctypes.byref(theirs)):
+            return True
+        return theirs.value == ours
+    except Exception:
+        return True
 
 
 def send_to_running(message: dict, timeout_ms: int = 800) -> bool:
@@ -26,6 +84,9 @@ def send_to_running(message: dict, timeout_ms: int = 800) -> bool:
     if not socket.waitForConnected(timeout_ms):
         return False
     if sys.platform == "win32":
+        if not _server_in_our_session(socket):
+            socket.abort()
+            return False
         try:
             import ctypes
 
@@ -51,13 +112,22 @@ class InstanceServer(QObject):
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.timeout.connect(self._flush)
+        self._lock = QLockFile(str(runtime_dir() / f"rayonite{_session_suffix()}.lock"))
+
+    def claim(self) -> bool:
+        """Atomically become the instance. False while another launch holds the lock (running or starting)."""
+        return self._lock.tryLock(0)
 
     def listen(self) -> bool:
+        """Call after claim(): holding the lock proves that a leftover socket belongs to no live instance."""
         name = server_name()
         if self.server.listen(name):
             return True
         QLocalServer.removeServer(name)  # stale socket from a crash
-        return self.server.listen(name)
+        if self.server.listen(name):
+            return True
+        self._lock.unlock()  # nobody can reach us: later launches must start on their own, not wait for us
+        return False
 
     def _accept(self) -> None:
         while self.server.hasPendingConnections():

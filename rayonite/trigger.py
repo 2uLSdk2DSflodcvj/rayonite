@@ -10,10 +10,10 @@ from __future__ import annotations
 import math
 import threading
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QTimer, Signal
 
 from rayonite.config import settings
-from rayonite.platform import global_input_supported
+from rayonite.platform import IS_WINDOWS, global_input_supported
 
 DRAG_THRESHOLD = 7.0
 
@@ -23,6 +23,7 @@ _KEY_NAMES = {
     "alt": "alt", "alt_l": "alt", "alt_r": "alt", "alt_gr": "alt",
     "cmd": "super", "cmd_l": "super", "cmd_r": "super",
 }
+_VIRTUAL_KEYS = {"shift": (0x10,), "ctrl": (0x11,), "alt": (0x12,), "super": (0x5B, 0x5C)}
 
 
 def modifier_name(key) -> str | None:
@@ -48,6 +49,8 @@ class GlobalInput(QObject):
         self._dragging = False
         self._fired = False
         self._hotkey = None
+        self._hotkey_mods: dict = {}
+        self.presses = 0  # keys and buttons pressed: tells the user's own actions from ours
         self.paused = False
         self.active = False
 
@@ -71,16 +74,24 @@ class GlobalInput(QObject):
             self._keyboard.start()
             self._configure_hotkey()
             self.active = True
+            QTimer.singleShot(1000, self._check_alive)
             return True
         except Exception as exc:
             self.failed.emit(str(exc))
             self.stop()
             return False
 
+    def _check_alive(self) -> None:
+        # pynput reports a failed start (e.g. an X server without RECORD) only by its threads ending.
+        if self.active and not all(lst is not None and lst.is_alive() for lst in (self._mouse, self._keyboard)):
+            self.stop()
+            self.failed.emit("the input listener stopped right after starting")
+
     def stop(self) -> None:
         for listener in (self._mouse, self._keyboard):
             try:
-                if listener is not None:
+                # pynput's stop() waits forever for a listener that died while starting.
+                if listener is not None and listener.is_alive():
                     listener.stop()
             except Exception:
                 pass
@@ -91,21 +102,43 @@ class GlobalInput(QObject):
         from pynput import keyboard
 
         self._hotkey = None
+        self._hotkey_mods = {}
         s = settings()
         combo = s.get("hotkey")
         if not s.get("hotkey_enabled") or not combo:
             return
         try:
-            self._hotkey = keyboard.HotKey(keyboard.HotKey.parse(combo), self.hotkey.emit)
+            keys = keyboard.HotKey.parse(combo)
         except ValueError:
-            self._hotkey = None
+            return
+        self._hotkey = keyboard.HotKey(keys, self.hotkey.emit)
+        self._hotkey_mods = {key: modifier_name(key) for key in keys if modifier_name(key)}
 
     def reload(self) -> None:
         if self.active:
             self._configure_hotkey()
 
     def modifiers_held(self) -> bool:
-        return bool(self.mods)
+        with self._lock:
+            self._sync_mods()
+            return bool(self.mods)
+
+    def _sync_mods(self) -> None:
+        if IS_WINDOWS and self.mods:
+            self.mods = {m for m in self.mods if self._held(m)}
+
+    @staticmethod
+    def _held(name: str) -> bool:
+        """Windows: is the modifier really down? Key-ups on the secure desktop (Ctrl+Alt+Del, UAC) never reach us."""
+        if not IS_WINDOWS:
+            return True
+        try:
+            import ctypes
+
+            state = ctypes.windll.user32.GetAsyncKeyState
+            return any(state(vk) & 0x8000 for vk in _VIRTUAL_KEYS.get(name, ()))
+        except Exception:
+            return True
 
     # -------------------------------------------------------------- mode mapping
     @staticmethod
@@ -125,6 +158,8 @@ class GlobalInput(QObject):
 
     # -------------------------------------------------------------- callbacks (listener threads)
     def _on_click(self, x, y, button, pressed) -> None:
+        if pressed:
+            self.presses += 1
         if getattr(button, "name", "") != "left":
             return
         with self._lock:
@@ -150,6 +185,7 @@ class GlobalInput(QObject):
                 if math.hypot(x - self._press[0], y - self._press[1]) < DRAG_THRESHOLD:
                     return
                 self._dragging = True
+                self._sync_mods()
             if not self._fired:
                 fire = self._current_mode()
                 if fire:
@@ -158,8 +194,12 @@ class GlobalInput(QObject):
             self.drag_armed.emit(fire)
 
     def _on_press(self, key) -> None:
+        self.presses += 1
         if self._hotkey is not None and self._keyboard is not None:
             try:
+                for mod, name in self._hotkey_mods.items():
+                    if not self._held(name):
+                        self._hotkey.release(mod)  # or a stuck Ctrl+Alt makes Space alone fire the shortcut
                 self._hotkey.press(self._keyboard.canonical(key))
             except Exception:
                 pass

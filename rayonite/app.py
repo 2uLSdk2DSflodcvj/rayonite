@@ -98,7 +98,9 @@ def _make_controller_class():
             self.toast.reveal_requested.connect(actions.reveal)
             self.jobs.completed.connect(self._job_completed)
             self.wheel = WheelWindow()
-            self.wheel.chosen.connect(self.run_operation)
+            # Queued: a drop must complete before any dialog opens, or the drag source hangs (Windows).
+            self.wheel.chosen.connect(self.run_operation, Qt.ConnectionType.QueuedConnection)
+            self.wheel.release_tracked = lambda: self.input.active and not self.paused
             self.windows: list = []
             self.home = None
             self.settings_window = None
@@ -110,12 +112,18 @@ def _make_controller_class():
             self.input.modifier_during_drag.connect(self._modifier_during_drag)
             self.input.released.connect(self.wheel.global_release)
             self.input.hotkey.connect(self._hotkey)
-            self.input.failed.connect(lambda msg: log.warning("global input unavailable: %s", msg))
+            self.input.failed.connect(self._input_failed)
             if self.settings.get("trigger_enabled"):
                 self.input.start()
             self._clip_backup: QMimeData | None = None
-            self._clip_changed = False
+            self._clip_waiting = False
+            self._clip_late = False
+            self._clip_presses = 0
+            self._clip_timer = QTimer(self)
+            self._clip_timer.setSingleShot(True)
+            self._clip_timer.timeout.connect(self._hotkey_timeout)
             QApplication.clipboard().dataChanged.connect(self._clipboard_changed)
+            self._cli_open: tuple[float, str | None, list[Path]] | None = None
 
             self.tray = None
             self._setup_tray()
@@ -133,6 +141,10 @@ def _make_controller_class():
                 return False, _("Wayland does not let apps watch global drags. Drop files on the floating orb, "
                                 "this window, or use “Open with Rayonite”.")
             return False, _("Global drag detection is unavailable. Use the floating orb or this window.")
+
+        def _input_failed(self, message: str) -> None:
+            log.warning("global input unavailable: %s", message)
+            self.update_orb()
 
         def restart_input(self) -> None:
             self.input.stop()
@@ -168,6 +180,11 @@ def _make_controller_class():
         def _hotkey(self) -> None:
             if self.paused or self.wheel.is_busy():
                 return
+            if self._clip_backup is not None:
+                if not (self._clip_late and self._clip_waiting):
+                    return  # the previous press is still being handled
+                self._clip_timer.stop()  # it already said "No files selected": start over
+                self._clip_waiting = self._clip_late = False
             clipboard = QApplication.clipboard()
             original = clipboard.mimeData()
             backup = QMimeData()
@@ -181,30 +198,56 @@ def _make_controller_class():
             if self.input.modifiers_held() and time.monotonic() - self._hotkey_started < 1.5:
                 QTimer.singleShot(25, self._hotkey_wait)
                 return
-            self._clip_changed = False
+            if not platform.file_manager_focused():
+                # Ctrl+C would interrupt a program running in a terminal.
+                self._clip_backup = None
+                self._no_files_selected()
+                return
+            self._clip_waiting = True
             try:
                 self.input.send_copy()
             except Exception as exc:
                 log.warning("could not send Ctrl+C: %s", exc)
+                self._clip_waiting = False
+                self._clip_backup = None
                 return
-            QTimer.singleShot(260, self._hotkey_read)
+            self._clip_timer.start(1500)
 
         def _clipboard_changed(self) -> None:
-            self._clip_changed = True
+            if self._clip_waiting:
+                self._clip_waiting = False
+                self._clip_timer.stop()
+                QTimer.singleShot(50, self._hotkey_read)
+
+        def _hotkey_timeout(self) -> None:
+            if not self._clip_late:
+                # No change yet: most likely nothing was selected, but a slow copy (network share) may still land.
+                self._clip_late = True
+                self._clip_presses = self.input.presses
+                self._no_files_selected()
+                self._clip_timer.start(3000)
+                return
+            self._clip_waiting = self._clip_late = False
+            self._clip_backup = None
 
         def _hotkey_read(self) -> None:
+            backup, self._clip_backup = self._clip_backup, None
+            late, self._clip_late = self._clip_late, False
+            if late and self.input.presses != self._clip_presses:
+                return  # the user has done something since "No files selected": this copy is theirs
             clipboard = QApplication.clipboard()
             mime = clipboard.mimeData()
             files = [Path(u.toLocalFile()) for u in (mime.urls() if mime else []) if u.isLocalFile()]
+            if backup is not None and (files or not late):  # a late copy of anything else is the user's own
+                clipboard.setMimeData(backup)
             files = [f for f in files if f.exists()]
-            if self._clip_changed and self._clip_backup is not None:
-                clipboard.setMimeData(self._clip_backup)
-            self._clip_backup = None
             if files:
                 self.wheel.open_with(files, QCursor.pos(), click_mode=True)
-            else:
-                self.toast.notify(_("No files selected"),
-                                  _("Select files in your file manager, then press the shortcut."))
+            elif not late:
+                self._no_files_selected()
+
+        def _no_files_selected(self) -> None:
+            self.toast.notify(_("No files selected"), _("Select files in your file manager, then press the shortcut."))
 
         # -- operations ---------------------------------------------------------------
         def run_operation(self, op: Operation, files: list[Path], params: dict | None = None) -> None:
@@ -219,17 +262,20 @@ def _make_controller_class():
 
         def open_dialog(self, op: Operation, files: list[Path]) -> None:
             QApplication.setOverrideCursor(Qt.CursorShape.WaitCursor)
+            dlg = None
             try:
                 dlg = dialogs.create(op.dialog, self, op, files)
+                dlg.show_animated()
             except Exception as exc:
                 log.exception("dialog %s failed", op.dialog)
                 self.toast.notify(_("Something went wrong"), str(exc), "error")
+                if dlg is not None:
+                    dlg.close()
                 return
             finally:
                 QApplication.restoreOverrideCursor()
             dlg.accepted.connect(lambda params, op=op, files=files: self.jobs.submit(op, files, params))
             self._keep(dlg)
-            dlg.show_animated()
 
         def _keep(self, window) -> None:
             self.windows.append(window)
@@ -372,8 +418,15 @@ def _make_controller_class():
             if cmd == "open":
                 files = [Path(f) for f in msg.get("files", []) if Path(f).exists()]
                 if files:
+                    mode = msg.get("mode")
+                    last = self._cli_open
+                    if (last and time.monotonic() - last[0] < 3.0 and last[1] == mode and self.wheel.state == "open"
+                            and self.wheel.click_mode and self.wheel.files == last[2]):
+                        # Explorer starts one process per selected file: stragglers join the open wheel.
+                        files = last[2] + [f for f in files if f not in last[2]]
                     self.wheel.close_wheel(immediate=True)
-                    self.wheel.open_with(files, QCursor.pos(), mode=msg.get("mode"), click_mode=True)
+                    self.wheel.open_with(files, QCursor.pos(), mode=mode, click_mode=True)
+                    self._cli_open = (time.monotonic(), mode, files)
             elif cmd == "settings":
                 self.show_settings()
             elif cmd == "orb":
@@ -410,6 +463,11 @@ def _foreground_fullscreen() -> bool:
         cls = ctypes.create_unicode_buffer(64)
         user32.GetClassNameW(hwnd, cls, 64)
         if cls.value in ("Progman", "WorkerW", "CabinetWClass"):
+            return False
+        # Maximized windows overhang the screen by their invisible borders: full-screen ones have no frame.
+        style = user32.GetWindowLongW(hwnd, -16)
+        ws_caption, ws_thickframe = 0x00C00000, 0x00040000
+        if (style & ws_caption) == ws_caption or style & ws_thickframe:
             return False
         rect = wintypes.RECT()
         user32.GetWindowRect(hwnd, ctypes.byref(rect))
@@ -503,6 +561,16 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if message.get("cmd") == "quit":
         return 0
+    server = InstanceServer()
+    deadline = time.monotonic() + 10
+    while not server.claim():
+        # Another launch won the race (Explorer starts one per selected file): hand it our files once it listens.
+        if send_to_running(message):
+            return 0
+        if time.monotonic() > deadline:
+            log.warning("another instance holds the lock but does not answer")
+            return 1
+        time.sleep(0.1)
 
     from rayonite.i18n import set_language
     from rayonite.ui import appicon, theme, workers
@@ -514,7 +582,6 @@ def main(argv: list[str] | None = None) -> int:
     app.setWindowIcon(appicon.icon())
     workers.init()
 
-    server = InstanceServer()
     if not server.listen():
         log.warning("could not start the single-instance server")
     Controller = _make_controller_class()

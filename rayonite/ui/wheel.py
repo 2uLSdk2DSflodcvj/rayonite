@@ -12,7 +12,9 @@ States
 from __future__ import annotations
 
 import math
+import time
 from pathlib import Path
+from typing import Callable
 
 from PySide6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import (QColor, QCursor, QFontMetricsF, QGuiApplication, QImage, QLinearGradient, QPainter,
@@ -31,6 +33,7 @@ from rayonite.ui.theme import color, font, mix, theme
 PAGE_SIZE = 8
 DWELL_SECONDS = 0.55
 MODE_ICONS = {CONVERT: "convert", TOOLS: "tools", ACTIONS: "bolt"}
+MODIFIER_KEYS = {Qt.Key.Key_Shift: "shift", Qt.Key.Key_Control: "ctrl", Qt.Key.Key_Alt: "alt"}
 
 
 def mode_label(mode: str) -> str:
@@ -149,6 +152,10 @@ class WheelWindow(QWidget):
         self.chosen_index: int | None = None
         self.pending_mode = CONVERT
         self.last_modifiers = Qt.KeyboardModifier.NoModifier
+        # Whether the global listener will report the end of a drag; otherwise leaving the wheel ends it.
+        self.release_tracked: Callable[[], bool] = lambda: True
+        self._drag_tracked = True
+        self._mod_tap: Qt.Key | None = None
         self._shadow_cache: dict[tuple, QImage] = {}
         self._path_cache: dict[tuple, list[QPainterPath]] = {}
         self._drop_seen = False
@@ -220,6 +227,9 @@ class WheelWindow(QWidget):
         self.show()
         self.raise_()
         self.update()
+        self._release_timer.stop()
+        if not self.release_tracked():
+            self._release_timer.start(3000)  # no file drag reached us
 
     def open_with(self, files: list[Path], global_pos=None, mode: str | None = None, click_mode: bool = True) -> None:
         """Open directly (CLI, orb click, keyboard shortcut)."""
@@ -313,6 +323,8 @@ class WheelWindow(QWidget):
     def _begin(self, files: list[Path], mode: str) -> None:
         self.files = files
         self.state = "open"
+        self._drop_seen = False
+        self._mod_tap = None
         self.chosen_index = None
         self.hover = None
         self.hover_mode = None
@@ -442,7 +454,7 @@ class WheelWindow(QWidget):
                 target = ("mode", hover_mode)
         if target != self.dwell_target:
             self.dwell_target = target
-            self.dwell_started = self.anim.time
+            self.dwell_started = time.monotonic()
             self.dwell.snap(0.0)
             if target:
                 self.anim.keep_alive(self._dwell_tick)
@@ -451,7 +463,7 @@ class WheelWindow(QWidget):
     def _dwell_tick(self) -> bool:
         if not self.dwell_target or self.state != "open":
             return False
-        progress = (self.anim.time - self.dwell_started) / DWELL_SECONDS
+        progress = (time.monotonic() - self.dwell_started) / DWELL_SECONDS
         self.dwell.snap(clamp(progress))
         if progress >= 1.0:
             kind, value = self.dwell_target
@@ -482,7 +494,7 @@ class WheelWindow(QWidget):
         self.dismissed.emit()
 
     def _release_timeout(self) -> None:
-        if self.state == "open" and not self.click_mode and not self._drop_seen:
+        if self.state == "armed" or (self.state == "open" and not self.click_mode and not self._drop_seen):
             self.close_wheel()
 
     def _choose(self, index: int) -> None:
@@ -526,18 +538,36 @@ class WheelWindow(QWidget):
     # ------------------------------------------------------------------ Qt events: drag & drop
     def dragEnterEvent(self, event) -> None:
         files = self._files_from(event.mimeData())
-        if not files:
+        if files and self.state == "closing":
+            # Do not reopen, but stay the drop target (Qt sends moves only then): a modifier may arm us again.
+            event.accept()
+            return
+        if not files or self.state not in ("armed", "open"):
             event.ignore()
+            if self.state == "armed":
+                self.close_wheel(immediate=True)  # not a file drag (e.g. a web link)
             return
         self._accept(event)
         self._release_timer.stop()
         self.last_modifiers = event.modifiers()
-        if self.state in ("armed", "idle", "closing"):
+        # The listener follows the left button only: a right-button drag ends out of its sight.
+        self._drag_tracked = self.release_tracked() and bool(event.buttons() & Qt.MouseButton.LeftButton)
+        if self.state == "armed":
             self.click_mode = False
             self._begin(files, self.pending_mode)
+        elif files != self.files:
+            # Other files dragged onto an open wheel: its operations were meant for the previous ones.
+            self.click_mode = False
+            self._begin(files, self._mode_for(files))
         self._update_hover(event.position())
 
     def dragMoveEvent(self, event) -> None:
+        if self.state == "armed":
+            self.dragEnterEvent(event)  # armed under a drag that had already entered: no new enter comes
+            return
+        if self.state != "open":
+            event.ignore()
+            return
         self._accept(event)
         mode = self._mode_from_modifiers(event.modifiers())
         if mode and mode != self.mode:
@@ -546,8 +576,13 @@ class WheelWindow(QWidget):
 
     def dragLeaveEvent(self, event) -> None:
         self._update_hover(QPointF(-1000, -1000))
+        if self.state == "open" and not self.click_mode and not self._drag_tracked:
+            self._release_timer.start(600)  # nobody reports where the drag ends: close unless it comes back
 
     def dropEvent(self, event) -> None:
+        if self.state != "open":
+            event.ignore()
+            return
         files = self._files_from(event.mimeData()) or self.files
         # Never report a "move": the source app must keep its file.
         if event.possibleActions() & Qt.DropAction.CopyAction:
@@ -555,8 +590,12 @@ class WheelWindow(QWidget):
             event.accept()
         else:
             event.ignore()
+        if files != self.files:
+            # The segments were built for other files: show the right ones and let the user pick.
+            self._begin(files, self._mode_for(files))
+            self._enter_click_mode()
+            return
         self._drop_seen = True
-        self.files = files
         kind, value = self._hit(event.position())
         if kind == "segment" and self.segments:
             seg = self.segments[value]
@@ -570,6 +609,9 @@ class WheelWindow(QWidget):
             self._enter_click_mode()
         else:
             self.close_wheel()
+
+    def _mode_for(self, files: list[Path]) -> str:
+        return self.mode if registry.ops_for(self.mode, files) else registry.default_mode(files)
 
     def _accept(self, event) -> None:
         if event.possibleActions() & Qt.DropAction.CopyAction:
@@ -587,6 +629,8 @@ class WheelWindow(QWidget):
             self._update_hover(event.position())
 
     def mousePressEvent(self, event) -> None:
+        if self.state == "armed":
+            self.close_wheel(immediate=True)  # left over from a drag that never reached us
         if self.state != "open":
             return
         kind, value = self._hit(event.position())
@@ -609,6 +653,11 @@ class WheelWindow(QWidget):
         if self.state != "open":
             return
         key = event.key()
+        if key in MODIFIER_KEYS:
+            # Switch wheels on release, unless the modifier was part of a chord (Shift+Tab, Shift+1 on AZERTY).
+            self._mod_tap = key
+            return
+        self._mod_tap = None
         n = len(self.segments)
         if key == Qt.Key.Key_Escape:
             self.close_wheel()
@@ -625,16 +674,15 @@ class WheelWindow(QWidget):
             self.set_mode(MODES[(MODES.index(self.mode) - 1) % 3])
         elif key == Qt.Key.Key_PageDown:
             self.next_page()
-        elif key == Qt.Key.Key_Shift:
-            self._key_mode("shift")
-        elif key == Qt.Key.Key_Control:
-            self._key_mode("ctrl")
-        elif key == Qt.Key.Key_Alt:
-            self._key_mode("alt")
         elif Qt.Key.Key_1 <= key <= Qt.Key.Key_9:
             idx = key - Qt.Key.Key_1
             if idx < n:
                 self._choose(idx)
+
+    def keyReleaseEvent(self, event) -> None:
+        tapped, self._mod_tap = self._mod_tap, None
+        if self.state == "open" and event.key() == tapped and not event.isAutoRepeat():
+            self._key_mode(MODIFIER_KEYS[tapped])
 
     def _key_mode(self, key: str) -> None:
         s = settings()

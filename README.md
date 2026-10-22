@@ -35,6 +35,8 @@ Autres façons d'ouvrir la roue :
 - **Raccourci clavier** (par défaut **Ctrl + Alt + Espace**) : sélectionnez des fichiers dans l'Explorateur, Nautilus,
   Dolphin… puis appuyez sur le raccourci. Choisissez avec les flèches, **Entrée** pour valider, **Tab** pour changer de
   roue, **1-9** pour choisir directement, **Échap** pour annuler.
+  Le raccourci ne copie la sélection que depuis un gestionnaire de fichiers ou le bureau : ailleurs (un
+  terminal par exemple) il affiche simplement un rappel.
 - **Clic droit → Ouvrir avec Rayonite** (et « Envoyer vers » sous Windows).
 - **La bulle flottante** : déposez vos fichiers dessus (affichée automatiquement sous Wayland).
 - **La fenêtre principale** : zone de dépôt, raccourcis et fichiers récents.
@@ -138,7 +140,7 @@ python -m venv .venv
 source .venv/bin/activate          # Windows : .venv\Scripts\activate
 pip install -r requirements.txt pytest
 python -m rayonite                 # lance l'application (FFmpeg du système, sinon imageio-ffmpeg)
-QT_QPA_PLATFORM=offscreen pytest   # 78 tests : moteur de conversion et interface
+QT_QPA_PLATFORM=offscreen pytest   # tests du moteur de conversion et de l'interface
 ```
 
 Construire les paquets (comme la CI) :
