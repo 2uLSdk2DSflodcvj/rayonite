@@ -94,8 +94,8 @@ Autres façons d'ouvrir la roue :
 
 ## Installation
 
-Les versions prêtes à l'emploi sont produites par GitHub Actions (onglet **Actions**, ou page **Releases** pour les
-versions étiquetées `v*`). FFmpeg est inclus.
+Les versions prêtes à l'emploi sont produites par GitHub Actions : onglet **Actions** pour la dernière version de
+chaque branche (conservée 7 jours), page **Releases** pour les versions étiquetées `v*`. FFmpeg est inclus.
 
 **Windows 10/11**
 
