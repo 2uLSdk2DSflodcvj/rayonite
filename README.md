@@ -153,7 +153,8 @@ packaging/linux/build_appimage.sh 1.0.0                    # Linux : AppImage + 
 iscc /DAppVersion=1.0.0 packaging\windows\rayonite.iss      # Windows : installateur Inno Setup
 ```
 
-Pousser une étiquette `v1.0.0` déclenche la création d'une release avec les fichiers Windows et Linux.
+Pousser une étiquette `v1.0.0`, ou lancer le workflow **Build** à la main (onglet Actions → Run workflow) en cochant
+« release », publie une release avec les fichiers Windows et Linux.
 
 Organisation du code :
 

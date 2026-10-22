@@ -5,6 +5,11 @@ on:
     branches: ["**"]
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      release:
+        description: "Publish release v<version> (creates the tag) with the Windows and Linux files"
+        type: boolean
+        default: false
 
 permissions:
   contents: write
@@ -13,6 +18,8 @@ permissions:
 env:
   PYTHON_VERSION: "3.12"
   QT_QPA_PLATFORM: offscreen
+  # A pushed v* tag, or a manual run with "release" ticked, publishes a release instead of artifacts.
+  RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release == true }}
 
 jobs:
   test:
@@ -39,6 +46,19 @@ jobs:
         run: python -m pytest -q
       - name: Tests without ffprobe (as in packaged builds)
         run: RAYONITE_NO_FFPROBE=1 python -m pytest -q tests/test_engine.py -k "video or audio or cutter"
+      - name: Version
+        if: env.RELEASE == 'true'
+        id: version
+        run: echo "version=$(python -c 'import rayonite; print(rayonite.__version__)')" >> "$GITHUB_OUTPUT"
+      - name: Create the release
+        # Once, before the builds attach their files to it.
+        if: env.RELEASE == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          name: Rayonite ${{ steps.version.outputs.version }}
+          generate_release_notes: true
 
   windows:
     needs: test
@@ -86,7 +106,7 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path dist/Rayonite -DestinationPath "dist/Rayonite-${{ steps.version.outputs.version }}-windows-portable.zip"
       - name: Free artifact storage
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: env.RELEASE != 'true'
         uses: actions/github-script@v7
         with:
           script: |
@@ -100,7 +120,7 @@ jobs:
               }
             }
       - uses: actions/upload-artifact@v4
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: env.RELEASE != 'true'
         with:
           name: rayonite-windows
           path: |
@@ -109,13 +129,13 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.version.outputs.version }}
           files: |
             dist/*.exe
             dist/*.zip
-          generate_release_notes: true
 
   linux:
     needs: test
@@ -158,7 +178,7 @@ jobs:
       - name: AppImage
         run: packaging/linux/build_appimage.sh "${{ steps.version.outputs.version }}"
       - name: Free artifact storage
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: env.RELEASE != 'true'
         uses: actions/github-script@v7
         with:
           script: |
@@ -172,7 +192,7 @@ jobs:
               }
             }
       - uses: actions/upload-artifact@v4
-        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        if: env.RELEASE != 'true'
         with:
           name: rayonite-linux
           path: |
@@ -181,10 +201,10 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Attach to the release
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.version.outputs.version }}
           files: |
             dist/*.AppImage
             dist/*.tar.gz
-          generate_release_notes: true
