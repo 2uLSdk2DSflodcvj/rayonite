@@ -27,7 +27,9 @@ def qapp():
     from PySide6.QtWidgets import QApplication
 
     app = QApplication.instance() or QApplication([])
-    return app
+    yield app
+    # The offscreen platform crashes at exit while its clipboard holds data set from Python.
+    app.clipboard().clear()
 
 
 def _ffmpeg() -> str:
