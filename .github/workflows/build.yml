@@ -18,7 +18,9 @@ permissions:
 env:
   PYTHON_VERSION: "3.12"
   QT_QPA_PLATFORM: offscreen
-  # A pushed v* tag, or a manual run with "release" ticked, publishes a release instead of artifacts.
+  # A pushed v* tag, or a manual run with "release" ticked, publishes a release. Other manual runs upload
+  # artifacts for a day; pushes only build and test: a free account's artifact storage (0.5 GB-month)
+  # holds less than one build for a week.
   RELEASE: ${{ startsWith(github.ref, 'refs/tags/v') || inputs.release == true }}
 
 jobs:
@@ -106,7 +108,7 @@ jobs:
         shell: pwsh
         run: Compress-Archive -Path dist/Rayonite -DestinationPath "dist/Rayonite-${{ steps.version.outputs.version }}-windows-portable.zip"
       - name: Free artifact storage
-        if: env.RELEASE != 'true'
+        if: env.RELEASE != 'true' && github.event_name == 'workflow_dispatch'
         uses: actions/github-script@v7
         with:
           script: |
@@ -120,14 +122,14 @@ jobs:
               }
             }
       - uses: actions/upload-artifact@v4
-        if: env.RELEASE != 'true'
+        if: env.RELEASE != 'true' && github.event_name == 'workflow_dispatch'
         with:
           name: rayonite-windows
           path: |
             dist/*.exe
             dist/*.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
       - name: Attach to the release
         if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2
@@ -178,7 +180,7 @@ jobs:
       - name: AppImage
         run: packaging/linux/build_appimage.sh "${{ steps.version.outputs.version }}"
       - name: Free artifact storage
-        if: env.RELEASE != 'true'
+        if: env.RELEASE != 'true' && github.event_name == 'workflow_dispatch'
         uses: actions/github-script@v7
         with:
           script: |
@@ -192,14 +194,14 @@ jobs:
               }
             }
       - uses: actions/upload-artifact@v4
-        if: env.RELEASE != 'true'
+        if: env.RELEASE != 'true' && github.event_name == 'workflow_dispatch'
         with:
           name: rayonite-linux
           path: |
             dist/*.AppImage
             dist/*.tar.gz
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 1
       - name: Attach to the release
         if: env.RELEASE == 'true'
         uses: softprops/action-gh-release@v2

@@ -94,8 +94,9 @@ Autres façons d'ouvrir la roue :
 
 ## Installation
 
-Les versions prêtes à l'emploi sont produites par GitHub Actions : onglet **Actions** pour la dernière version de
-chaque branche (conservée 7 jours), page **Releases** pour les versions étiquetées `v*`. FFmpeg est inclus.
+Les versions prêtes à l'emploi sont sur la page **Releases** du dépôt (FFmpeg est inclus). Une version de test peut
+aussi être produite à la demande : onglet **Actions** → **Build** → **Run workflow** ; ses fichiers restent un jour
+dans la page du build.
 
 **Windows 10/11**
 
