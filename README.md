@@ -102,8 +102,9 @@ produced on demand: **Actions** tab → **Build** → **Run workflow**; its file
 
 **Windows 10/11**
 
-- `Rayonite-x.y.z-Setup.exe`: per-user install (no administrator rights needed). Options: launch at sign-in, an
-  “Open with Rayonite” right-click entry and “Send to”. On Windows 11, the right-click entry is under “Show more
+- `Rayonite-x.y.z-Setup.exe`: choose “Install for me only” (default, no administrator rights needed, in
+  `AppData\Local\Programs`) or “Install for all users” (in Program Files, asks for admin). Options: launch at
+  sign-in, an “Open with Rayonite” right-click entry and “Send to”. On Windows 11, the right-click entry is under “Show more
   options”; “Send to” handles a multiple selection at once.
 - `Rayonite-x.y.z-windows-portable.zip`: portable version.
 - The program is not signed: on first launch, SmartScreen may show “Windows protected your PC” → **More info** →

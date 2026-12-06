@@ -102,8 +102,9 @@ dans la page du build.
 
 **Windows 10/11**
 
-- `Rayonite-x.y.z-Setup.exe` : installation pour l'utilisateur courant (pas de droits administrateur). Options :
-  lancement à l'ouverture de session, entrée « Ouvrir avec Rayonite » dans le clic droit et « Envoyer vers ».
+- `Rayonite-x.y.z-Setup.exe` : au choix « Installer pour moi uniquement » (par défaut, sans droits administrateur,
+  dans `AppData\Local\Programs`) ou « Installer pour tous les utilisateurs » (dans Program Files, demande les droits
+  administrateur). Options : lancement à l'ouverture de session, entrée « Ouvrir avec Rayonite » dans le clic droit et « Envoyer vers ».
   Sous Windows 11, l'entrée du clic droit se trouve dans « Afficher plus d'options » ; « Envoyer vers » gère la
   sélection multiple en une fois.
 - `Rayonite-x.y.z-windows-portable.zip` : version portable.

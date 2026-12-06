@@ -1,5 +1,9 @@
-; Inno Setup script for Rayonite (per-user install, no admin rights needed).
+; Inno Setup script for Rayonite.
 ;   iscc /DAppVersion=1.0.0 packaging\windows\rayonite.iss
+;
+; The installer asks "Install for me only" (the default, no admin rights needed, installs to
+; %LOCALAPPDATA%\Programs\Rayonite) or "Install for all users" (asks for admin, installs to
+; Program Files). Silent installs pick with /CURRENTUSER or /ALLUSERS.
 
 #ifndef AppVersion
   #define AppVersion "1.0.0"
@@ -11,10 +15,14 @@ AppName=Rayonite
 AppVersion={#AppVersion}
 AppVerName=Rayonite {#AppVersion}
 AppPublisher=Rayonite
-DefaultDirName={localappdata}\Programs\Rayonite
+DefaultDirName={autopf}\Rayonite
 DefaultGroupName=Rayonite
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog commandline
+; Start at sign-in and the right-click menu are per-user choices: the app's own settings toggle the very
+; same HKCU entries, so they stay in HKCU in both modes (other users turn them on from Settings).
+UsedUserAreasWarning=no
 OutputDir=..\..\dist
 OutputBaseFilename=Rayonite-{#AppVersion}-Setup
 SetupIconFile=..\..\rayonite\assets\rayonite.ico
