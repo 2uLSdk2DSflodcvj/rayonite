@@ -91,7 +91,7 @@ def main() -> None:
 
     set_language(args.lang)
     theme.load_fonts()
-    theme.set_theme("tangerine")
+    theme.set_theme("apricot")
     app.setStyleSheet(theme.stylesheet())
     workers.init()
     import render_previews as rp

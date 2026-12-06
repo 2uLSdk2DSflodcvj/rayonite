@@ -133,7 +133,7 @@ l'extension AppIndicator (sinon, la fenêtre principale fait le même travail).
 
 Langue (français/anglais), lancement au démarrage, dossier de sortie, touches des roues, raccourci clavier, qualité
 JPG/WEBP/AVIF/HEIC, résolution PDF → image, qualité vidéo (CRF) et vitesse d'encodage, débit audio, GIF, six thèmes
-(Mandarine, Pamplemousse, Citron vert, Myrtille, Raisin, Minuit), taille de la roue, vitesse des animations et
+(Abricot, Pamplemousse, Citron vert, Myrtille, Raisin, Minuit), taille de la roue, vitesse des animations et
 réduction des animations.
 
 ## Contribuer

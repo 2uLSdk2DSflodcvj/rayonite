@@ -11,7 +11,7 @@ from typing import Any, Callable
 
 DEFAULTS: dict[str, Any] = {
     "language": "auto",
-    "theme": "tangerine",
+    "theme": "apricot",
     "wheel_size": 340,
     "animation_speed": 1.0,
     "reduce_motion": False,
@@ -53,6 +53,10 @@ DEFAULTS: dict[str, Any] = {
 }
 
 
+# Theme ids that were renamed: settings saved under the old id keep working.
+_RENAMED_THEMES = {"tangerine": "apricot"}
+
+
 def config_dir() -> Path:
     if sys.platform == "win32":
         base = Path(os.environ.get("APPDATA") or Path.home() / "AppData" / "Roaming")
@@ -78,6 +82,8 @@ class Settings:
                 for key, value in raw.items():
                     if key in DEFAULTS:
                         self._data[key] = value
+                theme = self._data.get("theme")
+                self._data["theme"] = _RENAMED_THEMES.get(theme, theme) if isinstance(theme, str) else theme
         except (OSError, ValueError):
             pass
 

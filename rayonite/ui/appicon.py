@@ -1,4 +1,4 @@
-"""The Rayonite icon (a glossy tangerine wheel), drawn in code."""
+"""The Rayonite icon (a radiant crystal on a sunset disc), drawn in code."""
 
 from __future__ import annotations
 
@@ -8,68 +8,92 @@ from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QIcon, QImage, QLinearGradient, QPainter, QPainterPath, QPixmap, QRadialGradient
 
 
-def render(size: int = 256, accent: str = "#FF6A1F", monochrome: bool = False) -> QImage:
+def render(size: int = 256, accent: str = "#F2603A", monochrome: bool = False) -> QImage:
     img = QImage(size, size, QImage.Format.Format_ARGB32_Premultiplied)
     img.fill(Qt.GlobalColor.transparent)
     p = QPainter(img)
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(Qt.PenStyle.NoPen)
     s = size / 256.0
     c = QPointF(size / 2, size / 2)
+    detailed = size >= 32  # tiny tray sizes keep only the crystal and the long rays
     if monochrome:
-        _wheel(p, c, 112 * s, 44 * s, QColor(255, 255, 255), QColor(255, 255, 255), s)
+        white = QColor(255, 255, 255)
+        _rays(p, c, s, white, white, detailed)
+        _crystal(p, c, s, (white, white, white, white))
         p.end()
         return img
     # soft shadow
     for i, alpha in enumerate((28, 18, 10)):
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(120, 40, 0, alpha))
+        p.setBrush(QColor(60, 20, 60, alpha))
         p.drawEllipse(c + QPointF(0, 6 * s), (114 + i * 4) * s, (114 + i * 4) * s)
-    body = QRadialGradient(c + QPointF(-30 * s, -40 * s), 170 * s)
-    body.setColorAt(0.0, QColor("#FFC15A"))
-    body.setColorAt(0.55, QColor(accent))
-    body.setColorAt(1.0, QColor("#E2410C"))
+    # sunset disc: amber at the top, through the accent, to violet at the bottom
+    body = QLinearGradient(QPointF(0, c.y() - 116 * s), QPointF(0, c.y() + 116 * s))
+    body.setColorAt(0.0, QColor("#FFC24B"))
+    body.setColorAt(0.5, QColor(accent))
+    body.setColorAt(1.0, QColor("#7B3FD1"))
     p.setBrush(body)
     p.drawEllipse(c, 116 * s, 116 * s)
-    _wheel(p, c, 92 * s, 36 * s, QColor(255, 246, 236, 245), QColor(255, 226, 200, 235), s)
-    # centre jewel
-    jewel = QRadialGradient(c + QPointF(-6 * s, -8 * s), 30 * s)
-    jewel.setColorAt(0, QColor("#FFE3B8"))
-    jewel.setColorAt(1, QColor("#FF8A3D"))
-    p.setBrush(jewel)
-    p.setPen(Qt.PenStyle.NoPen)
-    p.drawEllipse(c, 24 * s, 24 * s)
+    # glow behind the crystal
+    glow = QRadialGradient(c, 96 * s)
+    glow.setColorAt(0.0, QColor(255, 244, 214, 200))
+    glow.setColorAt(1.0, QColor(255, 244, 214, 0))
+    p.setBrush(glow)
+    p.drawEllipse(c, 96 * s, 96 * s)
+    _rays(p, c, s, QColor(255, 250, 238, 235), QColor(255, 250, 238, 40), detailed)
+    _crystal(p, c, s, (QColor("#FFFFFF"), QColor("#FFE9D2"), QColor("#FFC9A8"), QColor("#F49A86")))
     # gloss
     gloss = QLinearGradient(QPointF(0, c.y() - 116 * s), QPointF(0, c.y()))
-    gloss.setColorAt(0, QColor(255, 255, 255, 110))
+    gloss.setColorAt(0, QColor(255, 255, 255, 70))
     gloss.setColorAt(1, QColor(255, 255, 255, 0))
     path = QPainterPath()
     path.addEllipse(QRectF(c.x() - 100 * s, c.y() - 112 * s, 200 * s, 130 * s))
     p.fillPath(path, gloss)
-    # leaf
-    leaf = QPainterPath()
-    lx, ly = c.x() + 54 * s, c.y() - 104 * s
-    leaf.moveTo(lx, ly + 20 * s)
-    leaf.cubicTo(lx + 8 * s, ly - 10 * s, lx + 40 * s, ly - 18 * s, lx + 58 * s, ly - 8 * s)
-    leaf.cubicTo(lx + 44 * s, ly + 14 * s, lx + 18 * s, ly + 26 * s, lx, ly + 20 * s)
-    lg = QLinearGradient(QPointF(lx, ly), QPointF(lx + 58 * s, ly))
-    lg.setColorAt(0, QColor("#4CAF50"))
-    lg.setColorAt(1, QColor("#8BD45E"))
-    p.fillPath(leaf, lg)
     p.end()
     return img
 
 
-def _wheel(p: QPainter, c: QPointF, ro: float, ri: float, top: QColor, bottom: QColor, s: float) -> None:
-    from rayonite.ui.wheel import sector_path
+def _rays(p: QPainter, c: QPointF, s: float, inner: QColor, outer: QColor, detailed: bool) -> None:
+    """Thin tapered rays around the crystal: long ones on the diagonals and sides, short ones between."""
+    for i in range(16):
+        long = i % 2 == 0
+        if not long and not detailed:
+            continue
+        angle = -math.pi / 2 + i * math.pi / 8
+        if i % 8 == 0:  # straight up and down are hidden by the crystal's points
+            continue
+        r0, r1 = 40 * s, (104 if long else 78) * s
+        half = (7 if long else 4.5) * s
+        ux, uy = math.cos(angle), math.sin(angle)
+        nx, ny = -uy, ux
+        base = QPointF(c.x() + ux * r0, c.y() + uy * r0)
+        tip = QPointF(c.x() + ux * r1, c.y() + uy * r1)
+        ray = QPainterPath()
+        ray.moveTo(base + QPointF(nx * half, ny * half))
+        ray.lineTo(tip)
+        ray.lineTo(base - QPointF(nx * half, ny * half))
+        ray.closeSubpath()
+        grad = QLinearGradient(base, tip)
+        grad.setColorAt(0, inner)
+        grad.setColorAt(1, outer)
+        p.fillPath(ray, grad)
 
-    grad = QLinearGradient(QPointF(0, c.y() - ro), QPointF(0, c.y() + ro))
-    grad.setColorAt(0, top)
-    grad.setColorAt(1, bottom)
-    step = 2 * math.pi / 8
-    for i in range(8):
-        mid = -math.pi / 2 + i * step
-        path = sector_path(c.x(), c.y(), ri, ro, mid - step / 2, mid + step / 2, 9 * s, 12 * s, 6 * s)
-        p.fillPath(path, grad)
+
+def _crystal(p: QPainter, c: QPointF, s: float, shades: tuple[QColor, QColor, QColor, QColor]) -> None:
+    """A tall faceted crystal: four facets around a central ridge, lit from the top left."""
+    top = QPointF(c.x(), c.y() - 92 * s)
+    bottom = QPointF(c.x(), c.y() + 92 * s)
+    left = QPointF(c.x() - 40 * s, c.y() - 6 * s)
+    right = QPointF(c.x() + 40 * s, c.y() - 6 * s)
+    ridge = QPointF(c.x() + 4 * s, c.y() - 6 * s)
+    facets = ((top, left, ridge), (top, ridge, right), (left, bottom, ridge), (ridge, bottom, right))
+    for shade, (a, b, d) in zip(shades, facets):
+        path = QPainterPath()
+        path.moveTo(a)
+        path.lineTo(b)
+        path.lineTo(d)
+        path.closeSubpath()
+        p.fillPath(path, shade)
 
 
 def icon() -> QIcon:

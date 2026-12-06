@@ -41,8 +41,8 @@ class Theme:
 
 
 THEMES: dict[str, Theme] = {
-    "tangerine": Theme(
-        "tangerine", "Tangerine", False, accent="#FF5A1A", accent_hi="#FF8D3F", accent_lo="#E9440B",
+    "apricot": Theme(
+        "apricot", "Apricot", False, accent="#FF5A1A", accent_hi="#FF8D3F", accent_lo="#E9440B",
         bg_top="#FDBB45", bg_mid="#FDA35C", bg_bottom="#FF9E80", text="#2A1A10", text_dim="rgba(42,26,16,0.60)",
         seg_top="#FFEAD3", seg_bottom="#FFD0B0", ring_center="rgba(255,232,210,0.72)",
         ring_edge="rgba(255,196,150,0.86)", rim="rgba(255,250,242,0.95)"),
@@ -74,7 +74,7 @@ THEMES: dict[str, Theme] = {
         track="rgba(255,255,255,0.09)", field="#3A322C", field_text="#F7EEE7", shadow="rgba(0,0,0,0.55)"),
 }
 
-_current = THEMES["tangerine"]
+_current = THEMES["apricot"]
 
 
 def theme() -> Theme:
@@ -83,7 +83,7 @@ def theme() -> Theme:
 
 def set_theme(theme_id: str) -> Theme:
     global _current
-    _current = THEMES.get(theme_id, THEMES["tangerine"])
+    _current = THEMES.get(theme_id, THEMES["apricot"])
     return _current
 
 

@@ -546,7 +546,7 @@ STRINGS: dict[str, str] = {
     "Comment": "Commentaire",
     "Subject": "Sujet",
     "Keywords": "Mots-clés",
-    "Tangerine": "Mandarine",
+    "Apricot": "Abricot",
     "Grapefruit": "Pamplemousse",
     "Lime": "Citron vert",
     "Blueberry": "Myrtille",

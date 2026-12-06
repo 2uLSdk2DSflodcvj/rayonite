@@ -17,7 +17,7 @@ EXTRA = [
     "Exposure", "Contrast", "Saturation", "Warmth", "Sharpness", "Vignette",
     "Arrow", "Pen", "Highlighter", "Line", "Rectangle", "Ellipse", "Text", "Number", "Pixelate", "Blur", "Black box",
     "Description", "Author", "Copyright", "Title", "Artist", "Album", "Year", "Genre", "Comment", "Subject", "Keywords",
-    "Tangerine", "Grapefruit", "Lime", "Blueberry", "Grape", "Midnight",
+    "Apricot", "Grapefruit", "Lime", "Blueberry", "Grape", "Midnight",
 ]
 
 

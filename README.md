@@ -131,7 +131,7 @@ does the same job).
 ## Settings
 
 Language (English/French), launch at startup, output folder, wheel keys, keyboard shortcut, JPG/WEBP/AVIF/HEIC
-quality, PDF → image resolution, video quality (CRF) and encoding speed, audio bitrate, GIF, six themes (Tangerine,
+quality, PDF → image resolution, video quality (CRF) and encoding speed, audio bitrate, GIF, six themes (Apricot,
 Grapefruit, Lime, Blueberry, Grape, Midnight), wheel size, animation speed and reduced motion.
 
 ## Contributing

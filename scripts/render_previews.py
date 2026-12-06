@@ -53,7 +53,7 @@ def main() -> None:
 
     set_language(os.environ.get("RAYONITE_LANG", "en"))
     theme.load_fonts()
-    theme.set_theme(os.environ.get("RAYONITE_THEME", "tangerine"))
+    theme.set_theme(os.environ.get("RAYONITE_THEME", "apricot"))
     from rayonite.engine.registry import ACTIONS, CONVERT, TOOLS
     from rayonite.ui.wheel import WheelWindow
 

@@ -356,7 +356,7 @@ def test_dim_labels_follow_theme_changes(ui):
 
     previous = ui.styleSheet()
     try:
-        theme.set_theme("tangerine")
+        theme.set_theme("apricot")
         ui.setStyleSheet(theme.stylesheet())
         lbl = label("hint", dim=True)
         lbl.ensurePolished()
@@ -366,7 +366,7 @@ def test_dim_labels_follow_theme_changes(ui):
         lbl.ensurePolished()
         assert matches_theme(lbl)
     finally:
-        theme.set_theme("tangerine")
+        theme.set_theme("apricot")
         ui.setStyleSheet(previous)
 
 
