@@ -46,6 +46,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--orb", action="store_true", help="show the floating drop orb")
     parser.add_argument("--quit", action="store_true", help="quit the running instance")
     parser.add_argument("--convert", metavar="FORMAT", help="convert the files without any window (e.g. --convert png)")
+    parser.add_argument("--list-formats", action="store_true", help="print the input formats the app supports, then exit")
     parser.add_argument("--version", action="version", version=f"{APP_NAME} {__version__}")
     return parser.parse_args(argv)
 
@@ -529,9 +530,37 @@ def run_headless(target: str, paths: list[str]) -> int:
     return status
 
 
+def print_supported_formats() -> None:
+    """Print the input formats Rayonite knows about, one line per category.
+
+    Added for the --list-formats option: it was not easy to find what the app
+    accepts without reading the source, so this prints it straight away.
+    """
+    from rayonite.filetypes import _EXTENSIONS
+
+    labels = {
+        "image": "Images",
+        "video": "Videos",
+        "audio": "Audio",
+        "pdf": "PDF",
+        "document": "Documents",
+        "slides": "Slides",
+        "sheet": "Spreadsheets",
+        "subtitle": "Subtitles",
+        "archive": "Archives",
+        "data": "Data",
+    }
+    for category, extensions in _EXTENSIONS.items():
+        label = labels.get(category, category)
+        print(f"{label}: " + ", ".join("." + ext for ext in extensions))
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     args = parse_args(argv)
+    if args.list_formats:
+        print_supported_formats()
+        return 0
     _setup_logging()
     if args.convert:
         return run_headless(args.convert, args.files)
