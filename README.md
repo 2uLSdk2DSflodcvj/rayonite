@@ -1,184 +1,189 @@
 # Rayonite
 
-**Glissez un fichier, maintenez une touche, déposez-le sur un format.**
+**English** · [Français](README.fr.md)
 
-Rayonite est un convertisseur et une boîte à outils de fichiers pour **Windows et Linux**, pilotés par une roue
-radiale animée qui apparaît sous le curseur pendant que vous glissez un fichier. C'est une réinterprétation
-indépendante de [Tangerine](https://tangerineformac.com) (Mac, par [@th2049](https://x.com/th2049)), avec en plus
-un **éditeur pour couper les vidéos et l'audio**.
+**Drag a file, hold a key, drop it on a format.**
+
+Rayonite is a file converter and toolbox for **Windows and Linux**, driven by an animated radial wheel that appears
+under the cursor while you drag a file. It is an independent reinterpretation of
+[Tangerine](https://tangerineformac.com) (Mac, by [@th2049](https://x.com/th2049)), with a **video and audio cutter**
+on top.
 
 <p align="center">
-  <img src="docs/screenshots/wheel-convert.webp" width="380" alt="Roue Convertir">
-  <img src="docs/screenshots/wheel-tools.webp" width="380" alt="Roue Outils">
+  <img src="docs/screenshots/wheel-convert.webp" width="380" alt="Convert wheel">
+  <img src="docs/screenshots/wheel-tools.webp" width="380" alt="Tools wheel">
 </p>
 
-Tout se passe sur votre ordinateur : aucun fichier n'est envoyé en ligne.
+Everything happens on your computer: no file is ever uploaded.
 
-## Comment ça marche
+> The screenshots currently show the French interface. The app itself starts in English (or in your system
+> language) and can be switched in Settings.
 
-| Geste | Roue |
+## How it works
+
+| Gesture | Wheel |
 | --- | --- |
-| Glisser un fichier en maintenant **Maj (⇧)** | **Convertir** : les formats proposés dépendent du fichier |
-| Glisser en maintenant **Ctrl** | **Outils** : compresser, recadrer, couper, annoter… |
-| Glisser en maintenant **Alt** | **Actions** : flotter, copier, chemin, déplacer, terminal, zip… |
+| Drag a file while holding **Shift (⇧)** | **Convert**: the formats offered depend on the file |
+| Drag while holding **Ctrl** | **Tools**: compress, crop, cut, annotate… |
+| Drag while holding **Alt** | **Actions**: float, copy, path, move, terminal, zip… |
 
-- La touche peut être pressée **avant ou pendant** le glisser, et changée en cours de route pour passer d'une roue à
-  l'autre (ou survolez les onglets sous la roue).
-- Déposez le fichier sur un segment : la conversion démarre et une carte de progression s'affiche en bas à droite.
-  Cliquez dessus pour afficher le résultat.
-- Déposer au centre annule. Survoler « Plus » une demi-seconde affiche la page suivante.
-- Le fichier d'origine n'est **jamais modifié ni déplacé** : le résultat est créé à côté (`Photo.png`,
-  `Photo Recadré.jpg`, `Clip Coupé.mp4`…), ou dans un dossier de votre choix.
+- The key can be pressed **before or during** the drag, and changed midway to switch from one wheel to another (or
+  hover the tabs under the wheel).
+- Drop the file on a segment: the conversion starts and a progress card appears in the bottom-right corner. Click it
+  to show the result.
+- Dropping in the centre cancels. Hovering “More” for half a second shows the next page.
+- The original file is **never modified or moved**: the result is created next to it (`Photo.png`,
+  `Photo Cropped.jpg`, `Clip Cut.mp4`…), or in a folder of your choice.
 
-Autres façons d'ouvrir la roue :
+Other ways to open the wheel:
 
-- **Raccourci clavier** (par défaut **Ctrl + Alt + Espace**) : sélectionnez des fichiers dans l'Explorateur, Nautilus,
-  Dolphin… puis appuyez sur le raccourci. Choisissez avec les flèches, **Entrée** pour valider, **Tab** pour changer de
-  roue, **1-9** pour choisir directement, **Échap** pour annuler.
-  Le raccourci ne copie la sélection que depuis un gestionnaire de fichiers ou le bureau : ailleurs (un
-  terminal par exemple) il affiche simplement un rappel.
-- **Clic droit → Ouvrir avec Rayonite** (et « Envoyer vers » sous Windows).
-- **La bulle flottante** : déposez vos fichiers dessus (affichée automatiquement sous Wayland).
-- **La fenêtre principale** : zone de dépôt, raccourcis et fichiers récents.
-- **En ligne de commande**, sans interface : `rayonite --convert png *.heic`
+- **Keyboard shortcut** (**Ctrl + Alt + Space** by default): select files in Explorer, Nautilus, Dolphin… then press
+  the shortcut. Choose with the arrow keys, **Enter** to confirm, **Tab** to switch wheels, **1-9** to pick directly,
+  **Esc** to cancel. The shortcut only copies the selection from a file manager or the desktop: elsewhere (a terminal,
+  for example) it just shows a reminder.
+- **Right-click → Open with Rayonite** (and “Send to” on Windows).
+- **The floating orb**: drop your files on it (shown automatically under Wayland).
+- **The main window**: drop zone, shortcuts and recent files.
+- **From the command line**, without any interface: `rayonite --convert png *.heic`
 
 ## Formats
 
 | Type | Conversions |
 | --- | --- |
-| Images | JPG, PNG, WEBP, HEIC, AVIF, PDF, TIFF, BMP, GIF, ICO, DOCX (+ SVG, PSD, JFIF… en entrée, GIF/WEBP animés conservés, GIF → MP4/WEBM, OCR → TXT si Tesseract est installé) |
-| Vidéo | MP4, MOV, MKV, WEBM, GIF, AVI, WMV, et extraction audio MP3, M4A, WAV, FLAC (copie des flux sans perte quand c'est possible) |
+| Images | JPG, PNG, WEBP, HEIC, AVIF, PDF, TIFF, BMP, GIF, ICO, DOCX (+ SVG, PSD, JFIF… as input, animated GIF/WEBP preserved, GIF → MP4/WEBM, OCR → TXT if Tesseract is installed) |
+| Video | MP4, MOV, MKV, WEBM, GIF, AVI, WMV, and audio extraction to MP3, M4A, WAV, FLAC (lossless stream copy when possible) |
 | Audio | MP3, M4A, WAV, FLAC, OGG, OPUS, AIFF, WMA, AAC |
-| PDF | DOCX, JPG, PNG, WEBP, TIFF (300 DPI), TXT, Markdown, PPTX, HTML, EPUB, XLSX (tableaux) |
-| Documents | DOCX, PDF, Markdown, TXT, HTML, EPUB (+ ODT, RTF avec LibreOffice ; DOC/RTF/ODT en entrée) |
-| Présentations | PPTX/PPT/ODP → PDF, JPG, PNG, TXT, MD (LibreOffice pour le rendu) |
-| Tableurs | XLSX, CSV, TSV, ODS, JSON, HTML, Markdown, PDF (+ XLS en entrée) |
-| Sous-titres | SRT, VTT, TXT (+ ASS/SSA en entrée) |
-| Archives | ZIP, TAR, TAR.GZ, TAR.XZ, extraction (7Z/RAR avec 7-Zip) |
-| Données | JSON, YAML, CSV, XLSX (+ TOML, XML en entrée) |
+| PDF | DOCX, JPG, PNG, WEBP, TIFF (300 DPI), TXT, Markdown, PPTX, HTML, EPUB, XLSX (tables) |
+| Documents | DOCX, PDF, Markdown, TXT, HTML, EPUB (+ ODT, RTF with LibreOffice; DOC/RTF/ODT as input) |
+| Presentations | PPTX/PPT/ODP → PDF, JPG, PNG, TXT, MD (LibreOffice for rendering) |
+| Spreadsheets | XLSX, CSV, TSV, ODS, JSON, HTML, Markdown, PDF (+ XLS as input) |
+| Subtitles | SRT, VTT, TXT (+ ASS/SSA as input) |
+| Archives | ZIP, TAR, TAR.GZ, TAR.XZ, extraction (7Z/RAR with 7-Zip) |
+| Data | JSON, YAML, CSV, XLSX (+ TOML, XML as input) |
 
-## Outils (roue Ctrl)
+## Tools (Ctrl wheel)
 
-- **Images** : Compresser (estimation de taille en direct), Métadonnées (EXIF, GPS, suppression sans perte),
-  Retoucher (filtres et réglages), Annoter (flèches, formes, texte, surligneur, numéros, pixeliser, flouter),
-  Ajouter un fond (dégradés, marge, coins, ombre, format), Recadrer, Caviarder, Redimensionner, Pivoter,
-  Lire un QR code ; avec plusieurs images : Combiner en PDF, GIF animé.
-- **Vidéo** : **Couper** (voir ci-dessous), Compresser, Recadrer, Vitesse, Muet, Redimensionner, Pivoter, Enregistrer
-  une image, Normaliser le son, Métadonnées ; avec plusieurs vidéos : Fusionner.
-- **Audio** : Couper, Compresser, Normaliser, Vitesse, Étiquettes (titre, artiste, album…), Fusionner.
-- **PDF** : Compresser, Diviser, Organiser les pages (glisser pour réordonner, pivoter, supprimer, extraire),
-  Fusionner, Pivoter, **Caviardage réel** (le contenu est supprimé, pas seulement masqué), Métadonnées,
-  Protéger / Déverrouiller par mot de passe (AES-256).
-- **Documents** : nombre de mots. **Archives** : extraire.
+- **Images**: Compress (live size estimate), Metadata (EXIF, GPS, lossless removal), Edit (filters and adjustments),
+  Annotate (arrows, shapes, text, highlighter, numbers, pixelate, blur), Add background (gradients, padding, corners,
+  shadow, aspect ratio), Crop, Redact, Resize, Rotate, Read a QR code; with several images: Combine into a PDF,
+  animated GIF.
+- **Video**: **Cut** (see below), Compress, Crop, Speed, Mute, Resize, Rotate, Save a frame, Normalize audio,
+  Metadata; with several videos: Merge.
+- **Audio**: Cut, Compress, Normalize, Speed, Tags (title, artist, album…), Merge.
+- **PDF**: Compress, Split, Organize pages (drag to reorder, rotate, delete, extract), Merge, Rotate, **true
+  redaction** (the content is removed, not just covered), Metadata, Protect / Unlock with a password (AES-256).
+- **Documents**: word count. **Archives**: extract.
 
-### Couper une vidéo
+### Cutting a video
 
-![Éditeur de découpe](docs/screenshots/cutter.webp)
+![Cutter](docs/screenshots/cutter.webp)
 
-- Lecture avec aperçu, pellicule de miniatures et forme d'onde.
-- **S** coupe à la tête de lecture, **Suppr** retire (ou restaure) la partie sélectionnée, **I / O** fixent début
-  et fin, les poignées orange se glissent pour rogner, les limites se déplacent et s'aimantent à la tête de lecture.
-- **← / →** image par image (Maj : une seconde), **Espace** lecture/pause, **+ / −** zoom, **Ctrl+Z** annuler.
-- Lecture qui saute les parties supprimées pour prévisualiser le résultat.
-- Export **Précis** (réencodage, coupe à l'image près) ou **Rapide** (sans réencodage, instantané et sans perte, coupes
-  sur les images clés), en un seul fichier ou en fichiers séparés.
+- Playback with preview, a thumbnail filmstrip and a waveform.
+- **S** splits at the playhead, **Delete** removes (or restores) the selected part, **I / O** set the start and end,
+  the orange handles can be dragged to trim, boundaries can be moved and snap to the playhead.
+- **← / →** frame by frame (Shift: one second), **Space** play/pause, **+ / −** zoom, **Ctrl+Z** undo.
+- Playback skips the removed parts so you can preview the result.
+- **Precise** export (re-encoding, frame-accurate cuts) or **Fast** export (no re-encoding, instant and lossless, cuts
+  on keyframes), as a single file or as separate files.
 
 <p align="center">
-  <img src="docs/screenshots/add-background.webp" width="370" alt="Ajouter un fond">
-  <img src="docs/screenshots/crop.webp" width="370" alt="Recadrer">
+  <img src="docs/screenshots/add-background.webp" width="370" alt="Add background">
+  <img src="docs/screenshots/crop.webp" width="370" alt="Crop">
 </p>
 <p align="center">
-  <img src="docs/screenshots/organize.webp" width="440" alt="Organiser les pages d'un PDF">
-  <img src="docs/screenshots/edit.webp" width="300" alt="Retoucher">
+  <img src="docs/screenshots/organize.webp" width="440" alt="Organize PDF pages">
+  <img src="docs/screenshots/edit.webp" width="300" alt="Edit">
 </p>
 
 ## Installation
 
-Les versions prêtes à l'emploi sont sur la page **Releases** du dépôt (FFmpeg est inclus). Une version de test peut
-aussi être produite à la demande : onglet **Actions** → **Build** → **Run workflow** ; ses fichiers restent un jour
-dans la page du build.
+Ready-to-use builds are on the [**Releases**](../../releases) page (FFmpeg included). A test build can also be
+produced on demand: **Actions** tab → **Build** → **Run workflow**; its files stay on the build page for one day.
 
 **Windows 10/11**
 
-- `Rayonite-x.y.z-Setup.exe` : installation pour l'utilisateur courant (pas de droits administrateur). Options :
-  lancement à l'ouverture de session, entrée « Ouvrir avec Rayonite » dans le clic droit et « Envoyer vers ».
-  Sous Windows 11, l'entrée du clic droit se trouve dans « Afficher plus d'options » ; « Envoyer vers » gère la
-  sélection multiple en une fois.
-- `Rayonite-x.y.z-windows-portable.zip` : version portable.
-- Le programme n'est pas signé : au premier lancement, SmartScreen peut afficher « Windows a protégé votre
-  ordinateur » → **Informations complémentaires** → **Exécuter quand même**.
+- `Rayonite-x.y.z-Setup.exe`: per-user install (no administrator rights needed). Options: launch at sign-in, an
+  “Open with Rayonite” right-click entry and “Send to”. On Windows 11, the right-click entry is under “Show more
+  options”; “Send to” handles a multiple selection at once.
+- `Rayonite-x.y.z-windows-portable.zip`: portable version.
+- The program is not signed: on first launch, SmartScreen may show “Windows protected your PC” → **More info** →
+  **Run anyway**.
 
 **Linux (x86-64)**
 
-- `Rayonite-x.y.z-x86_64.AppImage` : `chmod +x Rayonite-*.AppImage` puis lancez-le. Dans **Réglages → Intégration**,
-  « Installer » ajoute Rayonite à « Ouvrir avec » et aux menus de Nautilus, Nemo, Caja et Dolphin.
-- `Rayonite-x.y.z-linux-x86_64.tar.gz` : le même programme en dossier.
+- `Rayonite-x.y.z-x86_64.AppImage`: `chmod +x Rayonite-*.AppImage`, then run it. In **Settings → Integration**,
+  “Install” adds Rayonite to “Open with” and to the Nautilus, Nemo, Caja and Dolphin menus.
+- `Rayonite-x.y.z-linux-x86_64.tar.gz`: the same program as a folder.
 
-**Session X11 ou Wayland ?** Sous X11 (et sous Windows), Rayonite détecte le glisser + touche partout. Wayland
-interdit par conception aux applications d'observer le clavier et la souris globalement : utilisez alors la bulle
-flottante, la fenêtre principale, le clic droit ou le raccourci clavier depuis une application X11. Rayonite tourne
-via XWayland pour pouvoir placer la roue sous le curseur. Sous GNOME, l'icône de la zone de notification nécessite
-l'extension AppIndicator (sinon, la fenêtre principale fait le même travail).
+**X11 or Wayland session?** Under X11 (and on Windows), Rayonite detects drag + key anywhere. Wayland, by design,
+does not let applications watch the keyboard and mouse globally: use the floating orb, the main window, the
+right-click menu, or the keyboard shortcut from an X11 application instead. Rayonite runs through XWayland so it can
+place the wheel under the cursor. On GNOME, the tray icon needs the AppIndicator extension (otherwise the main window
+does the same job).
 
-**Programmes optionnels**, détectés automatiquement (Réglages → Intégration) :
+**Optional programs**, detected automatically (Settings → Integration):
 
-- [LibreOffice](https://www.libreoffice.org) : conversions bureautiques fidèles (DOCX/PPTX/XLSX → PDF, ODT, RTF, DOC).
-  Sans lui, les documents passent par un moteur intégré (texte, titres, listes, tableaux, images).
-- [7-Zip](https://www.7-zip.org) : archives 7Z et RAR.
-- [Tesseract](https://github.com/tesseract-ocr/tesseract) : reconnaissance de texte (image → TXT).
+- [LibreOffice](https://www.libreoffice.org): faithful office conversions (DOCX/PPTX/XLSX → PDF, ODT, RTF, DOC).
+  Without it, documents go through a built-in engine (text, headings, lists, tables, images).
+- [7-Zip](https://www.7-zip.org): 7Z and RAR archives.
+- [Tesseract](https://github.com/tesseract-ocr/tesseract): text recognition (image → TXT).
 
-## Réglages
+## Settings
 
-Langue (français/anglais), lancement au démarrage, dossier de sortie, touches des roues, raccourci clavier, qualité
-JPG/WEBP/AVIF/HEIC, résolution PDF → image, qualité vidéo (CRF) et vitesse d'encodage, débit audio, GIF, six thèmes
-(Mandarine, Pamplemousse, Citron vert, Myrtille, Raisin, Minuit), taille de la roue, vitesse des animations et
-réduction des animations.
+Language (English/French), launch at startup, output folder, wheel keys, keyboard shortcut, JPG/WEBP/AVIF/HEIC
+quality, PDF → image resolution, video quality (CRF) and encoding speed, audio bitrate, GIF, six themes (Tangerine,
+Grapefruit, Lime, Blueberry, Grape, Midnight), wheel size, animation speed and reduced motion.
 
-## Développement
+## Contributing
+
+Contributions are welcome, in English or French. Read [CONTRIBUTING.md](CONTRIBUTING.md) to get started, and look
+for issues labelled [**good first issue**](../../issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22).
+
+## Development
 
 ```bash
 python -m venv .venv
-source .venv/bin/activate          # Windows : .venv\Scripts\activate
-pip install -r requirements.txt pytest
-python -m rayonite                 # lance l'application (FFmpeg du système, sinon imageio-ffmpeg)
-QT_QPA_PLATFORM=offscreen pytest   # tests du moteur de conversion et de l'interface
+source .venv/bin/activate          # Windows: .venv\Scripts\activate
+pip install -r requirements.txt pytest pyflakes
+python -m rayonite                 # runs the app (system FFmpeg, otherwise imageio-ffmpeg)
+QT_QPA_PLATFORM=offscreen pytest   # conversion engine and interface tests
 ```
 
-Construire les paquets (comme la CI) :
+Building the packages (as CI does):
 
 ```bash
 pip install pyinstaller
-# déposer un ffmpeg statique dans packaging/ffmpeg/bin/
+# put a static ffmpeg in packaging/ffmpeg/bin/
 pyinstaller packaging/rayonite.spec --noconfirm --clean     # → dist/Rayonite/
-packaging/linux/build_appimage.sh 1.0.0                    # Linux : AppImage + tar.gz
-iscc /DAppVersion=1.0.0 packaging\windows\rayonite.iss      # Windows : installateur Inno Setup
+packaging/linux/build_appimage.sh 1.0.0                    # Linux: AppImage + tar.gz
+iscc /DAppVersion=1.0.0 packaging\windows\rayonite.iss      # Windows: Inno Setup installer
 ```
 
-Pousser une étiquette `v1.0.0`, ou lancer le workflow **Build** à la main (onglet Actions → Run workflow) en cochant
-« release », publie une release avec les fichiers Windows et Linux.
+Pushing a `v1.0.0` tag, or running the **Build** workflow by hand (Actions tab → Run workflow) with “release”
+ticked, publishes a release with the Windows and Linux files.
 
-Organisation du code :
+Code layout:
 
-| Dossier | Rôle |
+| Folder | Role |
 | --- | --- |
-| `rayonite/engine/` | conversions et outils (Pillow, pillow-heif, FFmpeg, PyMuPDF, pdf2docx, python-docx…), sans interface |
-| `rayonite/engine/registry.py` | quelles opérations la roue propose pour quels fichiers |
-| `rayonite/ui/wheel.py` | la roue radiale (états, glisser-déposer, clavier, animations à ressorts) |
-| `rayonite/ui/dialogs/` | fenêtres des outils, dont l'éditeur de découpe `cutter.py` |
-| `rayonite/trigger.py` | détection globale glisser + touche (pynput : hooks Windows, extension RECORD sous X11) |
-| `rayonite/app.py` | contrôleur : roue, tâches, notifications, bulle, zone de notification, instance unique |
-| `rayonite/locales/fr.py` | traduction française (`scripts/extract_strings.py --missing` liste ce qui manque) |
+| `rayonite/engine/` | conversions and tools (Pillow, pillow-heif, FFmpeg, PyMuPDF, pdf2docx, python-docx…), no UI |
+| `rayonite/engine/registry.py` | which operations the wheel offers for which files |
+| `rayonite/ui/wheel.py` | the radial wheel (states, drag and drop, keyboard, spring animations) |
+| `rayonite/ui/dialogs/` | tool windows, including the cutter `cutter.py` |
+| `rayonite/trigger.py` | global drag + key detection (pynput: Windows hooks, RECORD extension on X11) |
+| `rayonite/app.py` | controller: wheel, jobs, notifications, orb, tray, single instance |
+| `rayonite/locales/fr.py` | French translation (`scripts/extract_strings.py --missing` lists what is missing) |
 
-## Licences
+## Licenses
 
-Rayonite est un logiciel libre distribué sous licence **GNU Affero General Public License v3.0 ou ultérieure**
-(AGPL-3.0-or-later), voir le fichier [`LICENSE`](LICENSE). Cette licence est celle qu'imposent deux composants inclus
-dans les versions empaquetées : [PyMuPDF](https://pymupdf.readthedocs.io) (AGPL-3.0) et FFmpeg compilé avec x264/x265
-(GPL). Quiconque reçoit les programmes peut les utiliser, les modifier et les partager, à condition de fournir aussi le
-code source (y compris de ses modifications) sous la même licence.
+Rayonite is free software distributed under the **GNU Affero General Public License v3.0 or later**
+(AGPL-3.0-or-later), see the [`LICENSE`](LICENSE) file. This license is the one required by two components bundled
+in the packaged builds: [PyMuPDF](https://pymupdf.readthedocs.io) (AGPL-3.0) and FFmpeg built with x264/x265 (GPL).
+Anyone who receives the programs may use, modify and share them, provided they also supply the source code
+(including their changes) under the same license.
 
-Autres composants : Qt/PySide6 (LGPL-3.0), pynput (LGPL-3.0), Pillow (MIT-CMU), pdf2docx, python-docx, python-pptx,
-openpyxl (MIT), mammoth (BSD), police [Inter](https://rsms.me/inter/) (SIL OFL 1.1, voir
-`rayonite/assets/fonts/OFL.txt`), icônes adaptées de [Lucide](https://lucide.dev) (ISC).
+Other components: Qt/PySide6 (LGPL-3.0), pynput (LGPL-3.0), Pillow (MIT-CMU), pdf2docx, python-docx, python-pptx,
+openpyxl (MIT), mammoth (BSD), the [Inter](https://rsms.me/inter/) font (SIL OFL 1.1, see
+`rayonite/assets/fonts/OFL.txt`), icons adapted from [Lucide](https://lucide.dev) (ISC).
 
-« Tangerine » est le nom de l'application originale de @th2049 ; Rayonite n'y est pas affilié.
+“Tangerine” is the name of the original app by @th2049; Rayonite is not affiliated with it.
