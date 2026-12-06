@@ -80,8 +80,6 @@ are dictionaries in `rayonite/locales/` (currently French in `fr.py`).
   e.g. `PDF: keep bookmarks when splitting` or `Fix the wheel position on HiDPI screens`.
 - Describe what you changed, why, and how you tested it (system, session type, sample files). Screenshots or short
   recordings are very welcome for visual changes.
-- AI-assisted contributions are fine, as long as you have read, understood and tested what you submit, and can
-  answer questions about it.
 
 ## License
 
